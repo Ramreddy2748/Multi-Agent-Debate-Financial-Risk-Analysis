@@ -1,0 +1,4 @@
+# Optional: only for agents/evaluation/jeveval_grounding.py
+deepeval>=4.3
+typesafe-sdk>=0.7
+python-dotenv
