@@ -321,14 +321,25 @@ curl -X POST http://127.0.0.1:8766/api/agents/market-lora/predict \
   }'
 ```
 
-After training the Mistral adapter with `agents/market/market_mistral_training.ipynb`,
-switch the same endpoint to Mistral by setting:
+The live market agent is Mistral 7B Instruct v0.3 with a QLoRA adapter, merged and
+served from a Hugging Face Inference Endpoint (setup: `docs/HUGGINGFACE_RUNBOOK.md`).
+Point the app at it in `.env`:
 
 ```env
-MARKET_LORA_ENABLED=1
-MARKET_LORA_BASE_MODEL=mistralai/Mistral-7B-Instruct-v0.3
-MARKET_LORA_ADAPTER_DIR=models/market_mistral_lora
+MARKET_LORA_REMOTE_URL=https://<your-endpoint>.endpoints.huggingface.cloud
+HF_TOKEN=<token with access to the endpoint>
+MARKET_LORA_SCORE_SCHEME=v1
 ```
+
+If the endpoint is asleep or unreachable, the market card falls back to the
+past 60-day volatility percentile and says so.
+
+## Evaluation and the self-improving critic
+
+How the models were evaluated, where each risk score comes from, how LOW /
+MODERATE / HIGH are assigned, and what the self-improving critic learned (with
+the current critic vs v1 vs v2 comparison) are in section 27 of
+`docs/END_TO_END_SYSTEM_DOCUMENTATION.md`.
 
 Compatibility launcher:
 
@@ -388,7 +399,7 @@ Gold layer (data/gold/)         -- risk scores, analytics-ready
 Train / Val / Test splits       -- stratified by risk label
    |
    v
-Model training and evaluation   -- FinBERT, Qwen LoRA, and Mistral LoRA candidates
+Model training and evaluation   -- FinBERT, Qwen / Phi-4-mini / Mistral LoRA compared; Mistral 7B in the app
 ```  
 
 ---

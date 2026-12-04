@@ -25,6 +25,9 @@ It produces research-oriented risk guidance, not guaranteed investment advice. I
 3. News sentiment risk: recent financial headlines classified as positive, neutral, or negative.
 4. Macro-economic risk: rates, inflation, employment, GDP, yield curve, VIX, and oil.
 5. Critic/orchestrator reasoning: comparison, contradiction detection, synthesis, and human-review flags.
+6. Self-improving critic: weights learned from what really happened to past predictions, gated and human-approved (section 27).
+
+Section 27 answers the common questions: how the models were evaluated, where each risk score comes from, how LOW / MODERATE / HIGH are assigned, and what the self-improving critic does and whether it improved.
 
 The final output contains a 1-10 score, LOW/MODERATE/HIGH label, confidence, evidence, risk drivers, offsets, provenance, freshness, and fallback disclosures.
 
@@ -512,17 +515,24 @@ Missing model files, missing dependencies, or inference errors return the determ
 
 ### 11.2 Market + Volatility Agent
 
-Files: agents/orchestrator/critic_agent.py, agents/market/rule_based.py, agents/market/infer_lora.py.
+Files: agents/orchestrator/critic_agent.py, agents/market/prompt.py, agents/market/remote_client.py, agents/market/live_scoring.py, agents/market/labels.py.
 
-Input: Silver Yahoo features and Gold return context.
+Input: point-in-time Silver Yahoo prices (only rows on or before the as-of date).
 
-Primary model: Qwen LoRA adapter, locally or through a Colab endpoint.
+Primary model: Mistral 7B Instruct v0.3 fine-tuned with QLoRA, merged and served from a Hugging Face Inference Endpoint (MARKET_LORA_REMOTE_URL, authenticated with HF_TOKEN). The endpoint scales to zero after 10 idle minutes; the first call after that waits for it to wake.
 
-Fallback: deterministic market score.
+Fallback: the past 60-day volatility percentile (the best non-LLM baseline in data/reports/market_model_comparison.md).
 
-The model payload includes annualized volatility, beta, maximum drawdown, price versus 52-week high, YTD return, and rolling volatility. Remote inference is attempted first when MARKET_LORA_REMOTE_URL exists. Local Transformer inference is attempted when enabled. Generated JSON is parsed and normalized.
+The prompt (agents/market/prompt.py, version market_pit_v1) is identical in training, evaluation and the app. It contains annualized volatility, beta, maximum drawdown, price versus 52-week high, SMA-50 gap, YTD return and rolling volatility. The model answers {"market_risk_score", "market_risk_label"}. If the answer is cut off by the token budget, the parser still reads those two fields from the text.
 
-If LoRA fails, the deterministic score is returned with the reason, such as offline ngrok endpoint or missing adapter. The Market Agent does not consume headline text.
+How the card score is built (agents/market/live_scoring.py):
+
+1. The model's 1-10 score is converted back to a percentile with the exact inverse of the scale it was trained on (MARKET_LORA_SCORE_SCHEME=v1).
+2. The company's past 60-day volatility is ranked among the training companies on the same date (the baseline percentile).
+3. If the two percentiles differ by more than 0.30 (a whole LOW or HIGH band), they are blended and confidence is lowered.
+4. Label by Fama-French 30/40/30 on the percentile; score = 1 + 9 x percentile.
+
+claim_type is LORA_MODEL_INFERENCE when Mistral answered and MARKET_VOLATILITY_PERCENTILE when the fallback was used. The Market Agent does not consume headline text.
 
 ### 11.3 Sentiment Agent
 
@@ -585,6 +595,10 @@ Macro-Economic Agent          0.25
 The weighted critic calculates a weighted mean, derives the final label, collects negative and positive signals, and marks disagreement when labels differ. Confidence is lowered for disagreement.
 
 Claude is called only when the critic feature is enabled and a supported key/provider is configured. The prompt requests strict JSON with final score, label, confidence, disagreement, review flag, scorecard, drivers, offsets, and decision. Failed or invalid Claude output falls back to the weighted critic and preserves the error.
+
+Final label: LOW at score 3.5 or below, MODERATE up to 6.0, HIGH above 6.0.
+
+A learned alternative to these fixed weights, the self-improving critic, is described in section 27. The app shows both side by side.
 
 ---
 
@@ -798,11 +812,11 @@ This keeps local development auditable without requiring an MLflow server.
 
 agents/fundamental/finbert.py reads JSONL chat examples, converts SEC metrics into financial text, performs a grouped train/validation split, and trains a Hugging Face sequence classifier. Evaluation computes accuracy and macro F1. The best checkpoint is selected by validation macro F1 and saved with tokenizer and training_metrics.json.
 
-### Market Qwen LoRA
+### Market LoRA (Mistral 7B, with Qwen 1.5B and Phi-4-mini compared)
 
-agents/market prepares generative JSON prompts from Yahoo volatility features and Gold labels. Because the model is generative rather than a native classifier, training loss alone is not accuracy. evaluate_lora.py runs test prompts, parses generated JSON, extracts risk labels, and computes accuracy and macro F1.
+Three adapters were trained on the same point-in-time prompts (data/eval/market_forward/train.jsonl) and compared on the same held-out test companies; see section 27.1. Because the models are generative rather than native classifiers, training loss alone is not accuracy: evaluate_lora.py runs the test prompts, parses the generated JSON and computes accuracy, macro F1, percentile error and Spearman correlation.
 
-The adapter can run locally or through a Colab/Ngrok endpoint. A closed endpoint activates the deterministic market fallback.
+The live app uses Mistral 7B through a Hugging Face Inference Endpoint (docs/HUGGINGFACE_RUNBOOK.md). If the endpoint is unavailable, the market card falls back to the past-volatility percentile.
 
 ### Macro v2
 
@@ -821,7 +835,7 @@ The API reads trainer state and metrics when available. For rule-based or API-on
 3. Query is classified as investment intent.
 4. API loads SEC Silver, Yahoo Silver, news, Silver sentiment, and macro inputs.
 5. Fundamental FinBERT runs when enabled; otherwise fundamental rules run.
-6. Market LoRA is attempted remotely, then locally; rules run if unavailable.
+6. Market Mistral LoRA is called on the Hugging Face endpoint; the past-volatility percentile is used if it is unavailable.
 7. Sentiment filters relevant headlines and runs ProsusAI/FinBERT.
 8. VADER is used if FinBERT is unavailable; no-news fallback is used if coverage is absent.
 9. Macro v2 runs when its snapshot exists; local FRED rules run otherwise.
@@ -925,7 +939,8 @@ python agents/retrieval.py AAPL --query "debt and leverage risk"
 | No relevant headlines | NO_NEWS_FALLBACK |
 | Sentiment FinBERT unavailable | VADER baseline |
 | Fundamental FinBERT unavailable | deterministic fundamental score |
-| Market Colab endpoint offline | deterministic market score with reason |
+| Market Hugging Face endpoint offline or asleep | past-volatility percentile score with reason |
+| Mistral answer unreadable | past-volatility percentile score with reason |
 | Macro v2 unavailable | local FRED rules |
 | Claude unavailable | weighted critic |
 | LangGraph unavailable | equivalent local state machine |
@@ -941,12 +956,13 @@ The claim_type and evidence fields disclose whether an output is model inference
 
 1. News coverage depends on provider quota and is thinner than price or SEC coverage.
 2. Yahoo stock.info fundamentals on historical rows are current snapshots, not point-in-time history.
-3. Market Qwen LoRA is generative JSON and requires a separate label evaluation.
+3. The market LoRA is generative JSON and requires a separate label evaluation (section 27.1). Mistral ranks companies best but its raw scores sit on the wrong scale, which is why the card blends it with the past-volatility percentile.
 4. Macro v2 is a sector systematic-risk forecast, not a full company-specific model.
 5. Curated RAG is a transparent definitions/rules layer, not a substitute for validated financial literature.
 6. Scores are analytical signals, not personal financial advice.
 7. Providers can revise or delay observations even when an as-of date exists.
-8. Local model loading can be slow on CPU/MPS; remote Colab inference depends on tunnel availability.
+8. Local model loading can be slow on CPU/MPS; the remote market endpoint takes 1-4 minutes to wake after scaling to zero.
+9. The self-improving critic is judged on 60-day price risk, so it learns to trust almost only the market agent (section 27.5). It does not show that fundamental or sentiment analysis is useless for longer-horizon risk.
 
 ---
 
@@ -964,9 +980,18 @@ data_preprocessing/pipeline_large_scale.py sector batches and cloud load
 agents/fundamental/finbert.py              Fundamental FinBERT train/inference
 agents/fundamental/rule_based.py           Fundamental deterministic logic
 agents/market/rule_based.py                Market deterministic logic
+agents/market/prompt.py                    one market prompt for train/eval/app
+agents/market/remote_client.py             Hugging Face endpoint client and parser
+agents/market/live_scoring.py              market card percentile, blend, label
+agents/market/labels.py                    Fama-French 30/40/30 label scheme
 agents/market/finetune_lora.py             Market LoRA training
-agents/market/infer_lora.py                Market LoRA inference
+agents/market/train_mistral_7b.py          Mistral 7B QLoRA training
 agents/market/evaluate_lora.py             Market LoRA evaluation
+
+agents/evaluation/holdout.py               fixed train/val/test company split
+agents/learning/ledger.py                  self-improving: past predictions + outcomes
+agents/learning/market_mistral.py          self-improving: Mistral market column
+agents/learning/policy.py                  self-improving: learn, gate, promote
 agents/sentiment/finbert.py                News FinBERT agent
 agents/macro/agent.py                      Macro runtime adapter
 agents/macro/macro_v2/                     Macro v2 model and artifacts
@@ -1003,4 +1028,189 @@ tests/                                     contract and priority tests
 9. Use JSON, PDF, MLflow, or JSONL records to reproduce the run.
 
 The central engineering principle is traceability: every result remains connected to its source data, transformation, model or rule, evidence, confidence, freshness, and fallback path.
+
+---
+
+## 27. Evaluation, Risk Scores, Labels and the Self-Improving Critic
+
+This section answers the questions most often asked about the results.
+
+### 27.1 How were the models evaluated?
+
+**One fixed split for everything.** Companies are split once into train / validation / test (70 / 15 / 15, seed 42, stratified by sector and market label; data/eval/holdout_split.csv, fingerprint 94f2aef15b1a15c1). A company is in exactly one split, so no model is ever tested on a company it was trained on. Models train only on train, tune only on validation, and are reported only on test.
+
+**Point in time.** Every input is built from data dated on or before the as-of date: prices, news published_at, SEC filed dates, and macro forecasts. Nothing from the future leaks into an input.
+
+**Ground truth comes from what really happened.** Market risk is judged by the company's realized volatility over the next 60 trading days. The market test set is held out by company and by time.
+
+**Metrics**
+
+| Metric | What it tells you |
+|---|---|
+| Accuracy | share of LOW / MODERATE / HIGH labels that match the truth |
+| Macro F1 | accuracy that counts each label equally, so a model cannot score well by always saying MODERATE |
+| Spearman ρ | how well the model orders companies from safest to riskiest (1.0 is perfect) |
+| Percentile MAE | average distance, in percentile points, between predicted and real risk rank |
+| Valid output | share of generative answers that could be parsed |
+
+95% intervals are computed by bootstrap: companies are resampled 1,000 times.
+
+**Market models, 75 test companies** (data/reports/market_model_comparison.md):
+
+| Model | Accuracy | Macro F1 | Spearman ρ | Percentile MAE |
+|---|---:|---:|---:|---:|
+| Always MODERATE (floor) | 0.320 | 0.162 | — | 27.0 |
+| Rule baseline | 0.707 | 0.710 | 0.841 | 12.8 |
+| Past 60-day volatility | 0.733 | 0.734 | 0.900 | 10.1 |
+| Qwen 1.5B QLoRA | 0.733 | 0.729 | 0.889 | 13.0 |
+| Phi-4-mini QLoRA | 0.760 | 0.760 | 0.887 | 13.5 |
+| **Mistral 7B QLoRA (used in app)** | 0.595 | 0.561 | **0.924** | 14.9 |
+
+Mistral ranks companies best but its raw scores sit on the wrong scale, so its labels on their own are worse. The app therefore converts its score to a percentile and blends it with past volatility when the two disagree by a whole band (section 11.2).
+
+**Other agents**
+
+| Agent | Model | How it was evaluated | Result |
+|---|---|---|---|
+| Fundamental | fine-tuned FinBERT (models/fundamental_agent_finbert) | grouped train/validation split of SEC-metric texts | accuracy 0.573, macro F1 0.405 (validation) |
+| Macro | Phi-4-mini LoRA, sector forecast (agents/macro/macro_v2) | held out by time: train to 2018, validate to 2021, test 2022-2024, plus rows after the cutoff | test Spearman 0.78, macro F1 0.60; after-cutoff Spearman 0.43 |
+| Sentiment | ProsusAI/finbert, pretrained, not fine-tuned | no labeled headline test set exists | measured only indirectly, through the ledger in 27.5 |
+| Critic | weighted formula + Claude debate | against real 60-day outcomes in the ledger | section 27.6 |
+
+### 27.2 Where does each risk score come from?
+
+Every agent returns a score from 1 (lowest risk) to 10 (highest risk).
+
+| Agent | How the 1-10 score is produced |
+|---|---|
+| Market | Mistral's score → percentile (inverse of its training scale), blended with the past-volatility percentile if they differ by more than 0.30; score = 1 + 9 x percentile |
+| Fundamental | FinBERT predicts LOW / MODERATE / HIGH with a confidence; the score is placed inside that label's band: LOW 2.0-3.5, MODERATE 4.25-6.0, HIGH 6.25-8.75 |
+| Sentiment | each relevant headline is +1 positive, 0 neutral, -1 negative; score = 5 - 3 x average sentiment + 2 x share of negative headlines |
+| Macro | Phi-4-mini forecasts the sector ETF's volatility over the next 60 trading days; that forecast is turned into the macro score |
+| Critic (current) | weighted average: Fundamental 0.35, Market 0.25, Sentiment 0.15, Macro 0.25, then the Claude debate may revise it |
+| Self-improving critic | each agent's score is calibrated to a real-risk percentile, then combined with learned weights (27.4); score = 1 + 9 x percentile |
+
+### 27.3 How are LOW, MODERATE and HIGH assigned?
+
+There are two rules in the system.
+
+**Rule A: percentile rule (Fama-French 30/40/30).** Used by the market agent and the self-improving critic. Companies are ranked against the training companies on the same date:
+
+| Label | Percentile | Score |
+|---|---|---|
+| LOW | bottom 30% | up to 3.7 |
+| MODERATE | middle 40% | 3.7 to 7.3 |
+| HIGH | top 30% | above 7.3 |
+
+This follows Fama & French (1993). Quantiles are used because forward volatility has no natural three clusters, so fixed volatility cut-offs would be arbitrary.
+
+**Rule B: fixed score cut-offs.** Used by the current critic, sentiment and macro:
+
+| Label | Score |
+|---|---|
+| LOW | 3.5 or below |
+| MODERATE | above 3.5 up to 6.0 |
+| HIGH | above 6.0 |
+
+Fundamental FinBERT predicts the label directly, as a classifier. The macro model's labels come from terciles of the training period's forward volatility (agents/macro/macro_v2/label_thresholds.json).
+
+The ground-truth label used for evaluation is always Rule A, applied to what really happened.
+
+### 27.4 What does the self-improving critic do?
+
+The current critic combines the four agents with fixed weights that were chosen by hand. The self-improving critic learns the weights from evidence instead: it looks back at what each agent said in the past and what actually happened to each stock afterwards.
+
+**Step 1: the ledger** (agents/learning/ledger.py → data/learning/ledger.csv). Each row is one company on one past date, 2,512 rows in total. A row holds:
+- the four agents' scores as they would have been on that date, using point-in-time data only;
+- what happened over the next 60 trading days: realized volatility and maximum drawdown.
+
+The truth is the percentile of (volatility percentile + drawdown percentile) / 2, labelled with Rule A.
+
+| Dates | Use |
+|---|---|
+| 2026-01-15, 2026-02-13, 2026-03-16, 2026-04-09 | learning |
+| 2026-07-09 | final test only, never used for learning |
+
+**Step 2: learn** (agents/learning/policy.py) on training companies only:
+1. Calibration: for each agent, a monotone (isotonic) curve maps its 1-10 score to real-risk percentile. A higher score can never mean lower risk, and an agent with no signal becomes a flat line.
+2. Weights: non-negative weights that sum to 1 are chosen to best predict the real outcome. Shrinkage toward the current weights is picked by 5-fold cross-validation grouped by company.
+3. Label: Rule A on the combined prediction.
+4. Review flag: the 20% of cases where the policy was least often right during training are flagged for human review. Cases where fewer than 3 agents scored are flagged too.
+
+**Step 3: gate** (validation companies only). The candidate passes only if:
+- the 95% bootstrap interval of its Spearman gain over the current critic is above 0, and
+- its macro F1 does not drop by more than 0.02.
+
+**Step 4: human approval.** Passing the gate only makes a policy a *candidate*. A person must run `promote` to make it active. Every promoted version is saved in data/learning/policies/history/, and `rollback` restores the previous one.
+
+**Market input: v1 and v2.**
+- v1 learned from the past-volatility percentile in the market column.
+- The app's market card is Mistral, so for v2 the market column was rebuilt from the Mistral endpoint (agents/learning/market_mistral.py, 2,512 calls cached in data/learning/mistral_market_cache.jsonl; 26 rows had no usable answer). v2 is computed exactly as the card computes it.
+
+Each policy records which market input it was learned on, and the app feeds it the same input.
+
+### 27.5 Why does the learned critic trust the market agent almost entirely?
+
+Correlation of each agent's score with the real outcome, per date, on the learning dates (v1 ledger, market = volatility percentile):
+
+| Agent | Spearman with outcome |
+|---|---:|
+| Market | 0.77 |
+| Macro | 0.26 |
+| Sentiment | 0.07 |
+| Fundamental | 0.01 |
+
+The learner keeps what predicts the outcome. The outcome is 60-day price risk, and recent volatility is a strong predictor of near-term volatility (Andersen et al. 2003). So both v1 and v2 put about 99% of the weight on market.
+
+This is a finding about the target, not proof that the other agents are useless:
+- **Fundamental** (debt, margins) concerns risks that play out over quarters or years.
+- **Sentiment** reacts to news events.
+- **Macro** is a sector-level signal that moves many stocks together, so it separates companies poorly within one date.
+
+A longer-horizon target, for example a 6-12 month drawdown, would be a fairer test for these agents.
+
+### 27.6 Did it improve? Current critic vs v1 vs v2
+
+All numbers compare against real outcomes. Validation has 320 company-dates and the final test has 75 companies at 2026-07-09.
+
+| | Current critic | v1 self-improving | v2 self-improving |
+|---|---|---|---|
+| How agents are combined | fixed: Fund 35%, Market 25%, Sent 15%, Macro 25% | learned | learned |
+| Learned weights | — | Market 99%, others ≈0-1% | Market 99%, others ≈0-1% |
+| Market score it reads | agent card (Mistral) | past-volatility percentile | agent card (Mistral) |
+| Needs Mistral at run time | yes, through the market card | no, prices only | yes; falls back to the volatility percentile |
+| Ranking (Spearman), validation | 0.65 | 0.78 | 0.78 |
+| Label accuracy, validation | 48% | 65% | 67% |
+| Macro F1, validation | 0.41 | 0.66 | 0.67 |
+| Ranking (Spearman), final test | 0.72 | 0.77 | 0.83 |
+| Label accuracy, final test | 51% | 61% | 59% |
+| Macro F1, final test | 0.38 | 0.63 | 0.58 |
+| Gate | — | passed | passed |
+| Status | used for the main verdict | active | candidate, awaiting approval |
+
+**Reading the table**
+- **Both learned policies clearly beat the fixed weights.** For v2 on validation, the Spearman gain is +0.13 with a 95% interval of [0.06, 0.20], and macro F1 rises by 0.26.
+- **v1 and v2 are statistically equal.** With 75 test companies, a few points of difference is within noise. v2's advantage is that it learned from the same Mistral score the app displays.
+
+**Notes**
+- The "current critic" column is the fixed-weight formula only. The Claude debate was not re-run on 2,512 rows because of cost.
+- On v1's ledger, where the market column is the volatility percentile, the current critic scores 0.68 / 48% on validation.
+
+### 27.7 How and when does the self-improving critic run?
+
+**Live, every analysis.** The app scores the company with the four agents as usual. The `/api/self-improving/*` endpoints then apply the active policy to the same agent outputs. This is instant and needs no extra model calls beyond the agents themselves. The browser shows the current critic and the self-improving result side by side, with the learned weights, the market input used, and any review flag.
+
+**Learning, on demand.** Learning is a batch job run by a person, not something that changes while the app is running. A new date becomes usable only after 60 trading days have passed, because the outcome must be known.
+
+~~~bash
+python3 -m agents.learning.ledger build                     # add past dates and outcomes (resumable)
+python3 -m agents.learning.market_mistral fetch             # v2 only: ask Mistral for each row (cached)
+python3 -m agents.learning.market_mistral build             # v2 only: writes ledger_mistral.csv
+python3 -m agents.learning.policy learn --ledger data/learning/ledger_mistral.csv
+python3 -m agents.learning.policy status
+python3 -m agents.learning.policy promote --yes             # human decision
+python3 -m agents.learning.policy rollback --yes            # undo
+~~~
+
+`learn` writes data/learning/policies/candidate.json and candidate_report.md. Nothing changes in the app until a person promotes the candidate.
 
