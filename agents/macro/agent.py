@@ -33,6 +33,13 @@ SECTOR_TO_ETF = {
     "Materials": "XLB",
     "Real Estate": "XLRE",
     "Utilities": "XLU",
+    # Yahoo Finance sector names used in data/gold/ticker_universe.csv. Without
+    # these, four sectors (180 companies) silently fell through to the last
+    # forecast row (XLY) in _select_forecast_row.
+    "Basic Materials": "XLB",
+    "Financial Services": "XLF",
+    "Consumer Cyclical": "XLY",
+    "Consumer Defensive": "XLP",
 }
 
 
@@ -66,6 +73,17 @@ def _macro_v2_root() -> Path:
 
 def _latest_snapshot_path() -> Path:
     return _macro_v2_root() / "gold" / "macro_v2" / "latest_snapshot.parquet"
+
+
+def _forecasts_as_of(as_of: str) -> list[dict[str, Any]]:
+    """Point-in-time forecasts: each ETF's newest prediction dated on or before ``as_of``."""
+    path = MACRO_V2_MODEL_DIR / "predictions_all.csv"
+    frame = pd.read_csv(path)
+    frame = frame[frame["as_of_date"].astype(str) <= str(as_of)[:10]]
+    if frame.empty:
+        raise ValueError(f"No Macro v2 forecast on or before {as_of}")
+    latest = frame.sort_values("as_of_date").groupby("etf", as_index=False).tail(1)
+    return latest.to_dict("records")
 
 
 def _latest_forecast_path() -> Path:
@@ -281,6 +299,7 @@ def run_macro_agent(
     company_name: str | None = None,
     macro_path: str | None = None,
     max_retries: int = 1,
+    as_of: str | None = None,
 ) -> dict[str, Any]:
     """Run Macro v2 sector-aware point-in-time inference.
 
@@ -294,7 +313,7 @@ def run_macro_agent(
     forecast_error: Exception | None = None
     if os.getenv("MACRO_V2_USE_LORA_FORECAST", "1") not in {"0", "false", "False"}:
         try:
-            forecasts = _load_latest_forecasts()
+            forecasts = _forecasts_as_of(as_of) if as_of else _load_latest_forecasts()
             forecast_row = _select_forecast_row(forecasts, sector)
             return _macro_v2_forecast_result(ticker, sector, company_name, forecast_row)
         except Exception as exc:
