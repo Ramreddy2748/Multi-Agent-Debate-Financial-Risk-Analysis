@@ -43,17 +43,27 @@ def _report(market_claim="LORA_MODEL_INFERENCE", critic_type="llm_based_critic_w
 class BuildCasesTests(unittest.TestCase):
     def test_builds_all_three_targets(self):
         cases, skipped = jg.build_cases([_report()])
-        self.assertEqual(sorted(c["target"] for c in cases), ["critic", "macro_llm", "market_lora"])
-        self.assertEqual(skipped, {"market_lora": 0, "macro_llm": 0, "critic": 0})
+        self.assertEqual(sorted(c["target"] for c in cases), ["critic", "macro", "market"])
+        self.assertEqual(skipped, {"market": 0, "macro": 0, "critic": 0})
 
     def test_rag_context_is_not_in_input(self):
         critic = next(c for c in jg.build_cases([_report()])[0] if c["target"] == "critic")
         self.assertNotIn("should be dropped", critic["input"])
         self.assertIn("5.83", critic["input"])  # critic's own score is allowed evidence
 
-    def test_rule_fallback_and_calibrated_market_text_are_skipped(self):
+    def test_market_rule_fallback_is_skipped_and_lora_text_is_a_control(self):
         self.assertIsNone(jg.market_case(_report(market_claim="MARKET_RULE_BASED")))
-        self.assertIsNone(jg.market_case(_report(calibrated=True)))
+        self.assertEqual(jg.market_case(_report())["variant"], "template")
+
+    def test_macro_v2_claim_is_a_template_control(self):
+        report = _report()
+        macro = report["agent_outputs"][1]
+        macro.update({"claim_type": "MACRO_V2_LORA_FORECAST", "sector": "Energy",
+                      "metrics": {"etf": "XLE", "expected_vol_pct": 18.0},
+                      "evidence": ["Model forecasts next-60-trading-day annualized volatility at 18.00%."]})
+        case = jg.macro_case(report)
+        self.assertEqual((case["target"], case["variant"]), ("macro", "template"))
+        self.assertIn("18.0", case["input"])
 
     def test_macro_without_saved_prompt_is_skipped(self):
         report = _report()

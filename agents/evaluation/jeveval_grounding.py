@@ -4,12 +4,14 @@ Our other metrics (macro F1, Spearman, JSON validity) check scores and labels.
 This script checks the *explanation text*: does each generated claim stick to
 the evidence the model was given?
 
-Targets (only text that a model actually generated, or a template control):
-  market_lora  Market LoRA explanation vs. the market metrics it was given
-  macro_llm    Macro LLM evidence/justification vs. the macro prompt it was given
-  critic       Critic final_decision + drivers vs. the four specialist outputs
-               (variant "llm" = Claude/OpenAI critic, "template" = rule critic,
-               which is our positive control)
+Targets:
+  critic   Critic final_decision + drivers vs. the four specialist outputs.
+           variant "llm" = Claude/OpenAI critic (the real test);
+           variant "template" = rule critic (positive control).
+  market   Market LoRA explanation vs. its metrics. Code-written since PR #16,
+           so it is a positive control ("template").
+  macro    Macro v2 evidence vs. its forecast and metrics (template control);
+           the older prompt-based macro agent counts as "llm".
 
 Every case is also copied with one number changed ("perturbed"). A judge that
 works must score the perturbed copy lower: that is our negative control.
@@ -140,27 +142,41 @@ def _case(report: dict, target: str, variant: str, input_text: str, output_text:
 
 
 def market_case(report: dict) -> dict[str, Any] | None:
+    """Market explanation. Since PR #16 the LoRA returns only a score and the sentence is
+    filled in by code, so this is a template (positive-control) case, not model prose."""
     for output in report.get("agent_outputs", []):
         if output.get("agent") != "Market + Volatility Agent":
             continue
         if output.get("claim_type") != "LORA_MODEL_INFERENCE":
-            return None  # rule fallback text is a template, not model output
-        metrics = output.get("metrics", {}) or {}
-        if metrics.get("calibration_applied"):
-            return None  # explanation was replaced by a calibration template
+            return None  # rule fallback: nothing model-related to check
         text = str(output.get("overall_assessment") or "").strip()
         if not text:
             return None
-        input_text = _dump({"ticker": report.get("ticker"), "metrics": metrics})
-        return _case(report, "market_lora", output.get("model_name", "lora"), input_text, text)
+        metrics = output.get("metrics", {}) or {}
+        input_text = _dump({"ticker": report.get("ticker"), "metrics": metrics, "evidence": output.get("evidence")})
+        return _case(report, "market", "template", input_text, text, model_name=output.get("model_name"))
     return None
 
 
+MACRO_V2_TYPES = {"MACRO_V2_LORA_FORECAST", "MACRO_V2_POINT_IN_TIME"}
+
+
 def macro_case(report: dict) -> dict[str, Any] | None:
+    """Macro evidence. Macro v2 (Phi-4-mini) outputs numbers and code writes the sentences,
+    so v2 claims are template controls; the older prompt-based agent is model prose."""
     for output in report.get("agent_outputs", []):
         if output.get("agent") != "Macro-Economic Agent":
             continue
-        if output.get("claim_type") != "DERIVED_ESTIMATE" or output.get("error"):
+        claim = output.get("claim_type")
+        if claim in MACRO_V2_TYPES:
+            text = _join_text(output.get("evidence"), output.get("overall_assessment"))
+            if not text:
+                return None
+            input_text = _dump({"ticker": report.get("ticker"), "sector": output.get("sector"),
+                                "as_of_date": output.get("as_of_date"), "risk_score": output.get("risk_score"),
+                                "risk_label": output.get("risk_label"), "metrics": output.get("metrics")})
+            return _case(report, "macro", "template", input_text, text)
+        if claim != "DERIVED_ESTIMATE" or output.get("error"):
             return None  # fallback / local rules
         prompt = (report.get("jeveval_inputs") or {}).get("macro_prompt")
         if not prompt:
@@ -174,7 +190,7 @@ def macro_case(report: dict) -> dict[str, Any] | None:
         )
         if not text:
             return None
-        return _case(report, "macro_llm", "llm", prompt, text)
+        return _case(report, "macro", "llm", prompt, text)
     return None
 
 
@@ -205,9 +221,9 @@ def critic_case(report: dict) -> dict[str, Any] | None:
 
 
 def build_cases(reports: list[dict]) -> tuple[list[dict], dict[str, int]]:
-    cases, skipped = [], {"market_lora": 0, "macro_llm": 0, "critic": 0}
+    cases, skipped = [], {"market": 0, "macro": 0, "critic": 0}
     for report in reports:
-        for target, builder in (("market_lora", market_case), ("macro_llm", macro_case), ("critic", critic_case)):
+        for target, builder in (("market", market_case), ("macro", macro_case), ("critic", critic_case)):
             case = builder(report)
             if case is None:
                 skipped[target] += 1
@@ -294,7 +310,7 @@ def build_metrics() -> dict[str, Any]:
             ),
         ],
     )
-    return {"market_lora": grounding, "macro_llm": grounding, "critic": critic}
+    return {"market": grounding, "macro": grounding, "critic": critic}
 
 
 def score_cases(cases: list[dict]) -> list[dict]:
