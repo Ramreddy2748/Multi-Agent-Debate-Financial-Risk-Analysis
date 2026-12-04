@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./styles.css">
+    <link rel="stylesheet" href="./styles.css?v=3140-one-company">
   </head>
   <body>
     <div class="app-shell">
@@ -88,6 +88,11 @@
               <span>Review state</span>
               <strong id="heroReview">-</strong>
             </div>
+            <div class="hero-learned" title="Same four agents, combined by the self-improving critic learned from realized outcomes">
+              <span>Raw → Self-improving</span>
+              <strong id="heroLearned">-</strong>
+              <small id="heroLearnedDelta"></small>
+            </div>
           </div>
         </section>
 
@@ -113,6 +118,8 @@
           <div class="ask-actions">
             <button id="generateVerdictButton" class="secondary-action" type="button">Generate full agent verdict</button>
             <button id="runDebateButton" class="secondary-action" type="button">Run debate review</button>
+            <button id="selfImprovingButton" class="secondary-action self-improving-action" type="button" title="Compare the current critic with the policy learned from realized outcomes">Self-improving view</button>
+            <button id="selfImprovingOverviewButton" class="secondary-action self-improving-action" type="button" title="Current vs self-improving for this company: today, and at past dates against what actually happened">Overall comparison</button>
             <span id="artifactStatus" class="artifact-status">Audit package loading</span>
           </div>
         </section>
@@ -164,6 +171,17 @@
             </div>
             <p id="finalDecision" class="decision"></p>
             <div id="riskDrivers" class="driver-list"></div>
+          </div>
+
+          <div id="selfImprovingPanel" class="panel wide self-improving-panel" hidden>
+            <div class="panel-head">
+              <div>
+                <h3>Current vs Self-improving</h3>
+                <p id="selfImprovingSubtitle">The same four agent outputs, combined by the current critic and by the policy learned from realized outcomes</p>
+              </div>
+              <span id="selfImprovingBadge" class="status-pill">-</span>
+            </div>
+            <div id="selfImprovingBody"></div>
           </div>
 
           <div class="panel wide">
@@ -273,6 +291,6 @@
     </template>
 
     <script src="./vendor/chart.umd.min.js"></script>
-    <script src="./app.js?v=2989-self-improving-feedback"></script>
+    <script src="./app.js?v=3140-one-company"></script>
   </body>
 </html>

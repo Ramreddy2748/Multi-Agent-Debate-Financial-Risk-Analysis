@@ -12,6 +12,12 @@ Each JSONL row follows the chat-message format expected by
 agents/finetune_lora.py.
 """
 
+#
+# LEGACY: this builds the old "market_only_v1" dataset (target = Gold
+# volatility_risk). New market adapters are trained on the point-in-time
+# forward-volatility data from agents/evaluation/build_forward_targets.py, whose
+# prompt format (agents/market/prompt.py) is the one the live app serves.
+
 from __future__ import annotations
 
 import argparse

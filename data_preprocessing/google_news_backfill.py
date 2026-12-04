@@ -30,6 +30,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 import config
 from data_preprocessing import clean
+from data_preprocessing.news_store import merge_news_rows
 
 
 BRONZE_NEWS_PATH = PROJECT_ROOT / config.LOCAL_BRONZE / "newsapi_headlines_raw.csv"
@@ -145,28 +146,9 @@ def fetch_google_news_rows(ticker: str, company: str, when: str) -> list[dict[st
 
 
 def append_and_clean(rows: list[dict[str, Any]], clean_output: bool) -> None:
-    existing = _read_existing()
-    new_df = pd.DataFrame(rows)
-    combined = pd.concat([existing, new_df], ignore_index=True) if not existing.empty else new_df
-    if not combined.empty and "url" in combined.columns:
-        combined["url"] = combined["url"].fillna("").astype(str).str.strip()
-        with_url = combined[combined["url"] != ""].drop_duplicates(subset=["url"], keep="last")
-        without_url = combined[combined["url"] == ""].drop_duplicates(
-            subset=["ticker", "published_at", "title"],
-            keep="last",
-        )
-        combined = pd.concat([with_url, without_url], ignore_index=True)
-    if not combined.empty and "published_at" in combined.columns:
-        combined["published_at"] = pd.to_datetime(
-            combined["published_at"], format="mixed", utc=True, errors="coerce"
-        ).dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-        combined = combined.dropna(subset=["published_at"])
-
-    BRONZE_NEWS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    combined.to_csv(BRONZE_NEWS_PATH, index=False)
+    combined = merge_news_rows(BRONZE_NEWS_PATH, rows)
     print(f"Saved raw news rows: {len(combined)}")
     print(f"New rows before URL dedupe: {len(rows)}")
-
     if clean_output:
         cleaned = clean.clean_news(combined)
         print(f"Cleaned sentiment rows: {len(cleaned)}")

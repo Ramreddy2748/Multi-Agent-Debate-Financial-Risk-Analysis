@@ -27,13 +27,24 @@ By default, loads the base model in 4-bit (QLoRA) when a CUDA GPU is
 available — a 7B model at fp16 needs ~14GB just for weights, too tight for
 a free Colab T4 (16GB shared); 4-bit drops that to ~4-5GB. Pass --no-4bit to
 load at full precision instead (needs a bigger GPU).
+
+Evaluation hygiene: train on the canonical split only, e.g.
+  --train-jsonl data/eval/market_forward/train.jsonl
+Training aborts if the file contains val/test tickers from
+data/eval/holdout_split.csv (override with --allow-holdout-overlap).
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from agents.evaluation.holdout import guard_training_rows, split_fingerprint  # noqa: E402
 
 
 def load_messages(path: Path) -> list[list[dict[str, str]]]:
@@ -60,6 +71,8 @@ def main() -> None:
     parser.add_argument("--lr", type=float, default=2e-4)
     parser.add_argument("--no-4bit", action="store_true",
                          help="Load the base model at full precision instead of 4-bit QLoRA.")
+    parser.add_argument("--allow-holdout-overlap", action="store_true",
+                        help="Skip the val/test ticker leakage guard.")
     args = parser.parse_args()
 
     try:
@@ -86,6 +99,7 @@ def main() -> None:
     messages = load_messages(train_path)
     if not messages:
         raise SystemExit(f"No training examples found in {train_path}")
+    guard_training_rows(messages, allow_test=args.allow_holdout_overlap)
 
     tokenizer = AutoTokenizer.from_pretrained(args.base_model, trust_remote_code=True)
     if tokenizer.pad_token is None:
@@ -183,6 +197,12 @@ def main() -> None:
     output_dir.mkdir(parents=True, exist_ok=True)
     model.save_pretrained(output_dir)
     tokenizer.save_pretrained(output_dir)
+    (output_dir / "training_provenance.json").write_text(json.dumps({
+        "base_model": args.base_model,
+        "train_jsonl": str(train_path),
+        "train_examples": len(messages),
+        "holdout_fingerprint": split_fingerprint(),
+    }, indent=2) + "\n", encoding="utf-8")
     print(f"Saved LoRA adapter to: {output_dir}")
 
 

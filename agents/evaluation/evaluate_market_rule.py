@@ -4,7 +4,13 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from agents.evaluation.holdout import split_fingerprint  # noqa: E402
 
 LABELS = ["LOW", "MODERATE", "HIGH"]
 
@@ -48,8 +54,8 @@ def macro_f1(true: list[str], pred: list[str]) -> float:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--input", required=True)
-    parser.add_argument("--output", required=True)
+    parser.add_argument("--input", default=str(PROJECT_ROOT / "data/eval/market_forward/test.jsonl"))
+    parser.add_argument("--output", default=str(PROJECT_ROOT / "models/market_rule/evaluation_metrics.json"))
     args = parser.parse_args()
     rows = [json.loads(line) for line in Path(args.input).read_text().splitlines() if line.strip()]
     true, predicted, score_errors = [], [], []
@@ -65,6 +71,8 @@ def main() -> None:
         score_errors.append(abs(rule_score - float(target["market_risk_score"])))
     metrics = {
         "model": "deterministic_market_rule",
+        "test_jsonl": args.input,
+        "holdout_fingerprint": split_fingerprint(),
         "examples": len(rows),
         "accuracy": round(sum(t == p for t, p in zip(true, predicted)) / len(true), 4),
         "macro_f1": macro_f1(true, predicted),
