@@ -2,7 +2,7 @@
 Compatibility launcher for the FastAPI stock-risk app.
 
 Preferred production-style command:
-    uvicorn src.api.server:app --reload --host 127.0.0.1 --port 8766
+    uvicorn src.api.server:app --host 127.0.0.1 --port 8766 --workers 1
 """
 
 from __future__ import annotations

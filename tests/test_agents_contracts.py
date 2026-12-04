@@ -15,7 +15,7 @@ from agents.orchestrator.critic_agent import (
     run_specialist_agents,
 )
 from agents.orchestrator.debate_state_machine import run_debate_state_machine
-from agents.sentiment.finbert import run_sentiment_agent
+from agents.sentiment.finbert import _coverage_adjusted_score, _coverage_confidence, run_sentiment_agent
 from agents.fundamental.llm_compare import prompt_builder as fundamental_prompt_builder
 from agents.market.llm_compare import prompt_builder as market_prompt_builder
 from agents.market.infer_lora import extract_prediction
@@ -58,8 +58,30 @@ class AgentContractTests(unittest.TestCase):
                 result = run_sentiment_agent("TEST")
 
             self.assertEqual(result["agent"], "Sentiment Agent")
-            self.assertEqual(result["claim_type"], "NO_NEWS_FALLBACK")
+            self.assertEqual(result["claim_type"], "NO_NEWS_EVIDENCE")
             self.assertEqual(result["metrics"]["article_count"], 0)
+            self.assertIsNone(result["risk_score"])
+            self.assertEqual(result["risk_label"], "UNAVAILABLE")
+
+    def test_sparse_negative_news_is_shrunk_and_confidence_capped(self):
+        score, coverage = _coverage_adjusted_score(10.0, 1)
+        self.assertEqual(score, 5.5)
+        self.assertEqual(coverage, "VERY_LOW_COVERAGE")
+        self.assertEqual(_coverage_confidence(0.95, 1), 0.35)
+
+    def test_weighted_critic_excludes_missing_news_instead_of_scoring_moderate(self):
+        outputs = [
+            {"agent": "Fundamental Agent", "risk_score": 8.0, "risk_label": "HIGH", "confidence": 0.8},
+            {"agent": "Market + Volatility Agent", "risk_score": 8.0, "risk_label": "HIGH", "confidence": 0.8},
+            {"agent": "Sentiment Agent", "risk_score": None, "risk_label": "UNAVAILABLE", "claim_type": "NO_NEWS_EVIDENCE", "confidence": 0.0},
+            {"agent": "Macro-Economic Agent", "risk_score": 8.0, "risk_label": "HIGH", "confidence": 0.8},
+        ]
+        result = _weighted_critic(outputs)
+        self.assertEqual(result["final_risk_score"], 8.0)
+        self.assertEqual(result["final_risk_label"], "HIGH")
+        self.assertEqual(result["excluded_agents"], ["Sentiment Agent"])
+        self.assertTrue(result["weights_renormalized"])
+        self.assertTrue(result["requires_human_review"])
 
     @unittest.skipUnless(importlib.util.find_spec("pandas"), "pandas is required for Macro Agent tests")
     def test_macro_agent_returns_fallback_contract_without_artifacts(self):
@@ -195,16 +217,24 @@ class AgentContractTests(unittest.TestCase):
         self.assertEqual(report["final_output"]["revision_rounds"], 2)
 
     def test_market_lora_conflict_is_calibrated(self):
+        # Percentile contract (agents/market/live_scoring.py): a v1-scale score of 2.58 is the
+        # 21st percentile; the past-volatility baseline says 65th. A gap above one band (0.30)
+        # blends them to the 43rd percentile -> MODERATE, score 1 + 9 * 0.4303, confidence capped.
+        features = {"annualized_volatility": 0.39, "beta": 2.22, "max_drawdown": -0.20, "price_vs_52w_high_pct": -1.65}
         result = _normalize_market_lora_output(
-            {"risk_score": 2.58, "risk_label": "LOW", "confidence": 1.0},
-            {"annualized_volatility": 0.39, "beta": 2.22, "max_drawdown": -0.20, "price_vs_52w_high_pct": -1.65},
-            fallback_score=6.40,
+            {"risk_score": 2.58, "risk_label": "LOW", "confidence": 1.0}, features, {"percentile": 0.65},
         )
-
-        self.assertEqual(result["risk_score"], 4.49)
+        self.assertEqual(result["risk_score"], 4.87)
         self.assertEqual(result["risk_label"], "MODERATE")
         self.assertEqual(result["confidence"], 0.55)
         self.assertTrue(result["calibration_applied"])
+
+        agreeing = _normalize_market_lora_output(
+            {"market_risk_score": 6.7, "market_risk_label": "HIGH"}, features, {"percentile": 0.70},
+        )
+        self.assertFalse(agreeing["calibration_applied"])
+        self.assertEqual(agreeing["risk_label"], "HIGH")  # 0.725 > 0.70 under 30/40/30
+        self.assertEqual(agreeing["label_scheme"], "ff_30_40_30_v2")
 
     def test_freshness_mismatch_forces_human_review(self):
         outputs = [

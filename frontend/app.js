@@ -10,6 +10,10 @@ const api = {
   compare: (tickers) => `/api/compare?tickers=${encodeURIComponent(tickers.join(","))}`,
   pdf: (ticker) => `/api/artifacts/${ticker}/pdf`,
   modelTraining: "/api/models/training",
+  selfImprovingCompare: "/api/self-improving/compare",
+  selfImprovingScores: "/api/self-improving/scores",
+  selfImprovingPromote: "/api/self-improving/promote",
+  selfImprovingOverview: "/api/self-improving/overview",
 };
 
 const state = {
@@ -25,6 +29,7 @@ const state = {
   featurePriority: null,
   generating: false,
   lastChatPayload: null,
+  lastGeneration: null,
   reportCategory: "pipeline",
   renderedCount: 60,
 };
@@ -90,6 +95,8 @@ const trainingChartInstances = {};
 const $ = (id) => document.getElementById(id);
 
 function number(value, fallback = null) {
+  // Number(null) and Number("") are 0, which would show an abstaining agent as score 0.00.
+  if (value === null || value === undefined || value === "") return fallback;
   const parsed = Number(value);
   return Number.isFinite(parsed) ? parsed : fallback;
 }
@@ -136,6 +143,19 @@ const COMPANY_STOP_WORDS = new Set([
   "a", "an", "and", "are", "buy", "can", "class", "co", "company", "corp", "corporation",
   "for", "group", "holdings", "i", "in", "inc", "incorporated", "invest", "is", "limited",
   "llc", "lp", "ltd", "me", "my", "of", "on", "plc", "sa", "should", "stock", "the",
+  "risk", "risky", "safe", "safest", "low", "high", "which", "what", "now", "best", "top",
+  "stocks", "companies", "investing", "investment", "today", "good", "worst", "least", "most",
+]);
+
+// English words that are also tickers (LOW, NOW, CAT, ALL, KEY, ...). Typed in lowercase
+// they are read as words; typed in capitals ("NOW") or with "$" they are read as tickers.
+const COMMON_QUESTION_WORDS = new Set([
+  "a", "all", "am", "an", "any", "are", "at", "be", "best", "big", "buy", "by", "c", "can", "cat", "cost",
+  "d", "dash", "de", "do", "does", "doc", "ed", "el", "es", "f", "fast", "fix", "for", "gen", "get", "go",
+  "good", "has", "have", "high", "how", "i", "ice", "in", "is", "it", "j", "key", "l", "list", "low", "ma",
+  "man", "mar", "me", "met", "mo", "most", "my", "new", "now", "o", "of", "on", "or", "p", "q", "risk",
+  "safe", "sell", "should", "so", "t", "team", "tech", "the", "to", "top", "v", "was", "wat", "way", "well",
+  "what", "when", "which", "who", "why", "will", "with", "you",
 ]);
 
 function meaningfulWords(value) {
@@ -194,9 +214,43 @@ function buildTickerItem(row) {
     ? `${row.company} · ${row.sector || "Unknown sector"}`
     : row.sector || "Unknown sector";
   item.title = row.company && row.company !== row.ticker ? `${row.company} (${row.ticker})` : row.ticker;
-  item.querySelector(".ticker-score").textContent = fmt(row.composite_risk, 1);
+  fillTickerScore(item.querySelector(".ticker-score"), row);
   item.addEventListener("click", () => selectTicker(row.ticker));
   return item;
+}
+
+// Raw score with the self-improving score under it, once that company has been scored.
+function fillTickerScore(cell, row) {
+  // Only the company being viewed shows raw -> self-improving; the rest keep the Gold score.
+  const s = row.ticker === state.selectedTicker ? state.siScores?.[row.ticker] : null;
+  if (!s) {
+    cell.textContent = fmt(row.composite_risk, 1);
+    cell.title = "Gold-table score. Open the company to run the critic and the self-improving critic.";
+    return;
+  }
+  const dir = Math.abs(s.delta) < 0.05 ? "flat" : s.delta < 0 ? "down" : "up";
+  const saved = s.source === "saved";
+  const when = s.as_of ? new Date(s.as_of).toLocaleString() : "unknown time";
+  cell.innerHTML = `<span class="ts-raw">${fmt(s.raw, 1)}</span><span class="ts-learned ${saved ? "saved" : dir}">→ ${fmt(s.learned, 1)}${saved ? "*" : ""}</span>`;
+  cell.title = `Raw ${fmt(s.raw, 2)} ${s.raw_label || ""} → self-improving ${fmt(s.learned, 2)} ${s.learned_label || ""} (${s.delta >= 0 ? "+" : ""}${fmt(s.delta, 2)})\n`
+    + (saved ? `* Saved: computed from agent scores in the saved verdict file (${when}). Open the company for a live run.`
+             : `Live: fresh agent run at ${when}.`);
+}
+
+function updateTickerScore(ticker) {
+  const row = state.rows.find((r) => r.ticker === ticker);
+  const cell = document.querySelector(`.ticker-item[data-ticker="${ticker}"] .ticker-score`);
+  if (row && cell) fillTickerScore(cell, row);
+}
+
+async function loadSelfImprovingScores() {
+  try {
+    const payload = await fetchJson(api.selfImprovingScores);
+    state.siScores = { ...(payload.scores || {}), ...(state.siScores || {}) };
+    renderTickerList();
+  } catch (error) {
+    // Sidebar keeps the Gold-table scores.
+  }
 }
 
 function renderTickerList() {
@@ -239,8 +293,16 @@ function findCompanyFromQuestion(question) {
   if (!normalized) return null;
   const words = normalized.split(" ").filter(Boolean);
   const meaningful = meaningfulWords(question);
-  const directTicker = state.rows.find((row) => words.includes(String(row.ticker).toLowerCase()));
-  if (directTicker) return directTicker;
+  // Tickers: "NOW", "$low" or "aapl" match; plain English words ("now", "low", "can") do not.
+  const rawTokens = String(question).split(/[^A-Za-z0-9$.]+/).filter(Boolean);
+  const byTicker = new Map(state.rows.map((row) => [String(row.ticker).toUpperCase(), row]));
+  for (const raw of rawTokens) {
+    const token = raw.replace(/\.$/, "");
+    const explicit = token.startsWith("$") || (token.length >= 2 && token === token.toUpperCase() && /[A-Z]/.test(token));
+    const key = token.replace(/^\$/, "").toUpperCase();
+    if (!byTicker.has(key)) continue;
+    if (explicit || !COMMON_QUESTION_WORDS.has(key.toLowerCase())) return byTicker.get(key);
+  }
 
   const aliases = {
     adm: "ADM",
@@ -285,13 +347,15 @@ function findCompanyFromQuestion(question) {
   });
   if (bestCompany) return bestCompany.row;
 
-  const tickerWords = words.filter((word) => word.length >= 2 && /[a-z]/.test(word));
+  // Typo tolerance (e.g. "nvdia"): only for words that are not ordinary question words,
+  // otherwise "can" -> CAT and "what" -> WAT.
+  const tickerWords = words.filter((word) => word.length >= 3 && /[a-z]/.test(word) && !COMMON_QUESTION_WORDS.has(word) && !COMPANY_STOP_WORDS.has(word));
   let best = null;
   tickerWords.forEach((word) => {
     state.rows.forEach((row) => {
       const ticker = String(row.ticker || "").toLowerCase();
       const distance = editDistance(word, ticker);
-      if (distance <= 2 && (!best || distance < best.distance)) {
+      if (distance <= (word.length <= 4 ? 1 : 2) && (!best || distance < best.distance)) {
         best = { row, distance };
       }
     });
@@ -501,8 +565,11 @@ function renderDecisionHero(row, finalOutput, verdictPayload, answer) {
   $("heroReview").textContent = reviewState;
   setTextList("heroDrivers", finalOutput.main_risk_drivers, "No generated risk drivers yet.");
   setTextList("heroOffsets", finalOutput.risk_offsets, "No material offsets captured.");
+  const recentlyCached = state.lastGeneration?.ticker === row.ticker && state.lastGeneration.cached;
   $("artifactStatus").textContent = verdictPayload.fallback
     ? "Gold fallback active - generate verdict for full audit package"
+    : recentlyCached
+      ? `${mode} reused a cached result · inputs unchanged`
     : `${mode} loaded in ${executionMode} mode with ${finalOutput.policy_evidence_trail?.length || 0} policy checks`;
   drawRiskGauge(score, label);
 }
@@ -639,7 +706,9 @@ function renderAgentCards(outputs = [], finalOutput = null, activeType = "", exe
   }
 
   cards.forEach((agent) => {
-    const score = number(agent.risk_score ?? agent.macro_risk_score, 0);
+    const score = number(agent.risk_score ?? agent.macro_risk_score);
+    const scoreText = score === null ? "Unavailable" : fmt(score, 2);
+    const meterWidth = score === null ? 0 : Math.max(0, Math.min(100, score * 10));
     const style = agentStyle(agent.agent);
     const article = document.createElement("article");
     article.className = "agent-card";
@@ -651,8 +720,8 @@ function renderAgentCards(outputs = [], finalOutput = null, activeType = "", exe
         </div>
         <span class="label-pill ${riskClass(agent.risk_label)}">${agent.risk_label || "-"}</span>
       </header>
-      <div class="agent-score">${score === null ? "-" : fmt(score, 2)}</div>
-      <div class="agent-meter"><span style="width:${Math.max(0, Math.min(100, (score || 0) * 10))}%;background:${riskColor(agent.risk_label)}"></span></div>
+      <div class="agent-score">${scoreText}</div>
+      <div class="agent-meter"><span style="width:${meterWidth}%;background:${riskColor(agent.risk_label)}"></span></div>
       <p>Confidence: ${agent.confidence ?? "-"}</p>
       <ul class="evidence-list"></ul>
     `;
@@ -1095,13 +1164,15 @@ async function generateVerdict(row, mode = "critic", question = "") {
     offsets: [],
   });
   try {
-    await postJson(api.generateVerdict, {
+    const generation = await postJson(api.generateVerdict, {
       ticker: row.ticker,
       company: row.company || row.ticker,
       sector: row.sector || "General",
       query: question,
       mode,
     });
+    state.lastGeneration = { ticker: row.ticker, cached: Boolean(generation.cached), mode };
+    if (state.siCache) delete state.siCache[row.ticker];  // the critic may have changed
     await loadCompanies();
     await selectTicker(row.ticker, question);
   } catch (error) {
@@ -1139,6 +1210,11 @@ async function runChatQuestion(row, question = "") {
     const final = payload.final_output || {};
     const answer = payload.answer || buildInvestmentAnswer(payload.company || row, final, question, false);
     const currentRow = payload.company || row;
+    const answerCompany = currentRow.company && currentRow.company !== currentRow.ticker ? `${currentRow.company} (${currentRow.ticker})` : currentRow.ticker;
+    if (answer.body && !String(answer.body).includes(currentRow.ticker)) {
+      answer.body = `<strong>${escapeHtml(answerCompany)}:</strong> ${answer.body}`;  // always say which company this verdict is for
+    }
+    if (answer.stance && !String(answer.stance).includes(currentRow.ticker)) answer.stance = `${answer.stance}: ${escapeHtml(currentRow.ticker)}`;
     const focusedPayload = {
       final_output: final,
       debate: null,
@@ -1185,7 +1261,11 @@ async function runChatQuestion(row, question = "") {
 }
 
 async function selectTicker(ticker, question = "") {
+  if (ticker !== state.selectedTicker) $("selfImprovingPanel").hidden = true;  // comparison belongs to the previous company
+  const previousTicker = state.selectedTicker;
   state.selectedTicker = ticker;
+  updateTickerScore(previousTicker);
+  updateTickerScore(ticker);
   state.lastChatPayload = null;
   hideFeedbackPanel();
   document.querySelectorAll(".ticker-item").forEach((item) => item.classList.toggle("active", item.dataset.ticker === ticker));
@@ -1249,6 +1329,68 @@ async function selectTicker(ticker, question = "") {
     compareInputA.value = compareInputLabel(row);
   }
   renderCompare();
+  refreshLearnedTile(ticker, row, question, verdictPayload.fallback);
+}
+
+// Runs the four agents + both critics for the selected company (4-7 s). This also saves
+// the critic verdict, so a company that only had the Gold-table score gets a real critic
+// score, and the top card shows how far the self-improving critic moves it.
+async function fetchCompare(row) {
+  state.siCache = state.siCache || {};
+  if (!state.siCache[row.ticker]) {
+    state.siCache[row.ticker] = postJson(api.selfImprovingCompare, {
+      ticker: row.ticker,
+      company: row.company || row.ticker,
+      sector: row.sector || "General",
+    }).catch((error) => {
+      delete state.siCache[row.ticker];
+      throw error;
+    });
+  }
+  return state.siCache[row.ticker];
+}
+
+async function refreshLearnedTile(ticker, row, question, wasFallback) {
+  const tile = $("heroLearned");
+  const note = $("heroLearnedDelta");
+  tile.textContent = "…";
+  note.textContent = wasFallback ? "Running agents and critic…" : "Comparing…";
+  if (wasFallback) $("artifactStatus").textContent = "Running the four agents and the critic for this company…";
+  try {
+    const payload = await fetchCompare(row);
+    if (state.selectedTicker !== ticker) return;
+    state.autoCriticDone = state.autoCriticDone || new Set();
+    if (wasFallback && !state.autoCriticDone.has(ticker)) {
+      state.autoCriticDone.add(ticker);  // reload once: the critic verdict now exists
+      await selectTicker(ticker, question);
+      return;
+    }
+    // Measure the change against the verdict shown on this card (critic or debate).
+    const shown = state.current?.final_output || {};
+    const curScore = number(shown.final_risk_score) ?? number(payload.current?.final_risk_score);
+    const curLabel = shown.final_risk_label || payload.current?.final_risk_label;
+    const learned = payload.self_improving || {};
+    const delta = number(learned.final_risk_score) !== null && curScore !== null ? learned.final_risk_score - curScore : null;
+    if (delta !== null) {
+      state.siScores = state.siScores || {};
+      state.siScores[ticker] = {
+        raw: curScore, raw_label: curLabel, learned: learned.final_risk_score, learned_label: learned.final_risk_label, delta,
+        source: payload.cached_verdict ? "live-cached" : "live", as_of: new Date().toISOString(),
+      };
+      updateTickerScore(ticker);
+    }
+    const pill = (label) => `<em class="hero-learned-label ${riskClass(label)}">${escapeHtml(label || "-")}</em>`;
+    const dir = delta === null || Math.abs(delta) < 0.005 ? "flat" : delta < 0 ? "down" : "up";
+    tile.innerHTML = `
+      <span class="hero-learned-row"><small>Raw</small>${fmt(curScore, 2)}${pill(curLabel)}</span>
+      <span class="hero-learned-row"><small>Self-improving</small>${fmt(learned.final_risk_score, 2)}${pill(learned.final_risk_label)}</span>`;
+    note.innerHTML = delta === null ? "" : `<b class="hero-delta ${dir}">${dir === "down" ? "▼" : dir === "up" ? "▲" : "="} ${delta >= 0 ? "+" : ""}${fmt(delta, 2)}</b> ${
+      curLabel && curLabel !== learned.final_risk_label ? `label ${escapeHtml(curLabel)} → ${escapeHtml(learned.final_risk_label)}` : "same label"}`;
+  } catch (error) {
+    if (state.selectedTicker !== ticker) return;
+    tile.textContent = "-";
+    note.textContent = "Unavailable: " + error.message.slice(0, 80);
+  }
 }
 
 function reportTitle(filename) {
@@ -1307,6 +1449,7 @@ async function loadCompanies() {
   renderCounts();
   applyFilters();
   populateCompareOptions();
+  loadSelfImprovingScores();
 }
 
 async function boot() {
@@ -1348,12 +1491,66 @@ $("searchInput").addEventListener("input", applyFilters);
 $("feedbackGoodButton").addEventListener("click", () => submitChatFeedback("good"));
 $("feedbackReviewButton").addEventListener("click", () => submitChatFeedback("needs_review"));
 
+function screeningDirection(question) {
+  const q = normalizeText(question);
+  const screening = /\b(which|what|list|top|best|safest|safe|lowest|highest|riskiest|most|least|any|some|companies|stocks)\b/.test(q)
+    || /\b(low|high|moderate|less|more|no)\s+risk\b/.test(q) || /\brisk\w*\s+(company|companies|stock|stocks)\b/.test(q);
+  if (!screening) return null;
+  if (/\b(high|higher|highest|riskiest|risky|most risk|more risk|volatile|avoid)\b/.test(q) && !/\b(low|lower|lowest|least|safe|safest)\b/.test(q)) return "high";
+  if (/\bmoderate\b/.test(q)) return "moderate";
+  if (/\b(low|lower|lowest|least|safe|safest|stable|now|today|best|which)\b/.test(q)) return "low";
+  return "both";
+}
+
+function renderScreeningAnswer(question, direction) {
+  const rows = state.rows.filter((r) => number(r.composite_risk_num ?? r.composite_risk) !== null);
+  const byRisk = [...rows].sort((a, b) => number(a.composite_risk_num ?? a.composite_risk) - number(b.composite_risk_num ?? b.composite_risk));
+  // Rank within the universe (30/40/30 by percentile), not the fixed 3.5/6.0 Gold labels,
+  // which put almost every company in MODERATE.
+  const rankOf = new Map(byRisk.map((r, i) => [r.ticker, (i + 0.5) / byRisk.length]));
+  const relLabel = (q) => (q <= 0.3 ? "LOW" : q <= 0.7 ? "MODERATE" : "HIGH");
+  const line = (r) => {
+    const q = rankOf.get(r.ticker);
+    return `${r.ticker} · ${r.company || r.ticker} (${r.sector || "Unknown"}): risk ${fmt(number(r.composite_risk_num ?? r.composite_risk), 2)}/10, rank ${Math.round(q * byRisk.length + 0.5)} of ${byRisk.length} from safest (${relLabel(q)}), volatility ${fmt(number(r.ann_volatility_pct_num ?? r.ann_volatility_pct), 1)}%`;
+  };
+  const asOf = rows.map((r) => r.as_of_date).filter(Boolean).sort().pop() || "latest Gold build";
+  const pick = {
+    low: { title: "Lowest-risk companies right now", list: byRisk.slice(0, 10), cls: "risk-low" },
+    high: { title: "Highest-risk companies right now", list: [...byRisk].reverse().slice(0, 10), cls: "risk-high" },
+    moderate: { title: "Moderate-risk companies (middle of the ranking)", list: byRisk.slice(Math.floor(byRisk.length / 2) - 5, Math.floor(byRisk.length / 2) + 5), cls: "risk-moderate" },
+  };
+  let bullets;
+  let title;
+  let cls;
+  if (direction === "both") {
+    title = "Lowest and highest risk companies";
+    cls = "risk-moderate";
+    bullets = [...byRisk.slice(0, 5).map((r) => `Lowest: ${line(r)}`), ...[...byRisk].reverse().slice(0, 5).map((r) => `Highest: ${line(r)}`)];
+  } else {
+    ({ title, list: bullets, cls } = pick[direction]);
+    bullets = bullets.map(line);
+  }
+  hideFeedbackPanel();
+  renderAdvisorAnswer({
+    stance: title,
+    className: cls,
+    body: `Your question does not name a company, so this ranks all ${rows.length} companies by the composite risk score in the Gold table (as of ${escapeHtml(asOf)}). Labels are relative: lowest 30% LOW, middle 40% MODERATE, top 30% HIGH. `
+      + `Risk is not the same as a recommendation: lower risk means lower expected volatility and drawdown, not higher returns. `
+      + `Ask about one of these by name or ticker (for example "Can I invest in ${escapeHtml(byRisk[0]?.ticker || "KO")}?") for the full four-agent verdict.`,
+    bullets,
+    drivers: [],
+    offsets: [],
+  });
+}
+
 $("askForm").addEventListener("submit", async (event) => {
   event.preventDefault();
   const question = $("askInput").value.trim();
   const row = resolveActionRowFromQuestion(question);
   if (!row) {
-    renderCompanyNotFound(question);
+    const direction = screeningDirection(question);
+    if (direction) renderScreeningAnswer(question, direction);
+    else renderCompanyNotFound(question);
     return;
   }
   await runChatQuestion(row, question || `Can I invest in ${row.ticker}?`);
@@ -1378,6 +1575,297 @@ $("runDebateButton").addEventListener("click", async () => {
   }
   await generateVerdict(row, "debate", question);
 });
+
+// ─── Self-improving comparison ─────────────────────────────────────────
+
+function escapeHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+}
+
+function siLabelPill(label) {
+  return `<span class="label-pill ${riskClass(label)}">${escapeHtml(label || "-")}</span>`;
+}
+
+function siMetricRow(name, block, metric, lowerIsBetter = false) {
+  if (!block) return "";
+  const base = block.baseline?.[metric];
+  const learned = block.learned?.[metric];
+  const ci = block.delta_ci95?.[metric];
+  const delta = number(learned) !== null && number(base) !== null ? learned - base : null;
+  const sign = ci ? (ci[0] > 0 ? 1 : ci[1] < 0 ? -1 : 0) : 0;
+  const better = !ci ? "" : sign === 0 ? "no clear difference" : (lowerIsBetter ? sign < 0 : sign > 0) ? "▲ better" : "▼ worse";
+  return `<tr><td>${name}</td><td>${fmt(base, 3)}</td><td>${fmt(learned, 3)}</td><td>${delta === null ? "-" : (delta >= 0 ? "+" : "") + fmt(delta, 3)} ${better}</td><td>${ci ? `[${fmt(ci[0], 3)}, ${fmt(ci[1], 3)}]` : "-"}</td></tr>`;
+}
+
+function renderSelfImproving(payload) {
+  const panel = $("selfImprovingPanel");
+  panel.hidden = false;
+  const current = payload.current || {};
+  const learned = payload.self_improving || {};
+  const policy = payload.policy || {};
+  const gate = policy.gate || {};
+  const who = payload.company_label || payload.ticker || "";
+  $("selfImprovingSubtitle").textContent = `${who}: the same four agent outputs, combined by the current critic and by the policy learned from realized outcomes`;
+  const badge = $("selfImprovingBadge");
+  badge.textContent = `${policy.version || "?"} · ${policy.status === "active" ? "approved" : "candidate, not yet approved"}`;
+  badge.className = `status-pill ${policy.status === "active" ? "risk-low" : "risk-moderate"}`;
+
+  const reasons = (items) => (items && items.length ? `<ul>${items.slice(0, 4).map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>` : "<ul><li>No review triggers</li></ul>");
+  const rows = (learned.contributions || []).map((c) => {
+    const w = number(c.effective_weight, 0);
+    const b = number(c.baseline_weight, 0);
+    return `<tr>
+      <td>${escapeHtml(c.agent)}</td>
+      <td>${c.raw_score === null ? "—" : fmt(c.raw_score, 2)}</td>
+      <td>${c.calibrated_percentile === null ? "—" : pct(c.calibrated_percentile * 100, 0)}</td>
+      <td>${pct(b * 100, 0)}<span class="si-bar baseline" style="width:${Math.round(b * 60)}px"></span></td>
+      <td>${pct(w * 100, 0)}<span class="si-bar" style="width:${Math.round(w * 60)}px"></span></td>
+      <td>${escapeHtml(c.status)}</td>
+    </tr>`;
+  }).join("");
+
+  const val = policy.validation;
+  const test = policy.test_report;
+  const canApprove = policy.status !== "active" && gate.passed;
+  $("selfImprovingBody").innerHTML = `
+    <div class="si-columns">
+      <div class="si-card">
+        <h4>Current critic</h4>
+        <div class="si-score"><strong>${fmt(current.final_risk_score, 2)}</strong>${siLabelPill(current.final_risk_label)}
+          <span class="status-pill">${current.requires_human_review ? "Human review" : "No review"}</span></div>
+        <ul><li>Fixed weights 35 / 25 / 15 / 25</li><li>Labels at 3.5 / 6.0 (not derived from data)</li></ul>
+        ${reasons(current.review_reasons)}
+      </div>
+      <div class="si-card learned">
+        <h4>Self-improving critic</h4>
+        <div class="si-score"><strong>${fmt(learned.final_risk_score, 2)}</strong>${siLabelPill(learned.final_risk_label)}
+          <span class="status-pill">${learned.requires_human_review ? "Human review" : "No review"}</span></div>
+        <ul><li>Weights and calibration learned from realized 60-day volatility + drawdown</li>
+          <li>Expected risk percentile ${pct(number(learned.quantile, 0) * 100, 0)} → Fama-French 30/40/30 label</li></ul>
+        ${reasons(learned.review_reasons)}
+      </div>
+    </div>
+    <div class="si-changes"><strong>What changed</strong><ul>${(payload.changes || []).map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ul></div>
+    <div class="si-table-wrap"><table class="si-table">
+      <thead><tr><th>Agent</th><th>Raw score</th><th>Calibrated risk pct</th><th>Current weight</th><th>Learned weight</th><th>Status</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    <div class="si-evidence">
+      <p><strong>Why trust it?</strong> Learned on ${escapeHtml(policy.n_train_rows)} train company-dates (${escapeHtml((policy.learn_dates || []).join(", "))}); checked on held-out validation companies. Gate: <strong>${gate.passed ? "passed" : "not passed"}</strong> (${escapeHtml((gate.reasons || []).join("; "))}).</p>
+      <div class="si-table-wrap"><table class="si-table">
+        <thead><tr><th>Validation (held-out companies)</th><th>Current</th><th>Learned</th><th>Δ</th><th>95% CI of Δ</th></tr></thead>
+        <tbody>${siMetricRow("Spearman ρ vs realized risk", val, "spearman")}${siMetricRow("Rank error (pts)", val, "rank_mae_pts", true)}${siMetricRow("Label macro-F1", val, "macro_f1")}</tbody>
+      </table></div>
+      ${test ? `<div class="si-table-wrap"><table class="si-table">
+        <thead><tr><th>Test (${escapeHtml(policy.test_report_note || "")})</th><th>Current</th><th>Learned</th><th>Δ</th><th>95% CI of Δ</th></tr></thead>
+        <tbody>${siMetricRow("Spearman ρ vs realized risk", test, "spearman")}${siMetricRow("Rank error (pts)", test, "rank_mae_pts", true)}${siMetricRow("Label macro-F1", test, "macro_f1")}</tbody>
+      </table></div>` : ""}
+      ${canApprove ? `<button id="selfImprovingApprove" class="secondary-action si-approve" type="button">Approve ${escapeHtml(policy.version)} as the active policy</button>` : ""}
+    </div>`;
+  const approve = $("selfImprovingApprove");
+  if (approve) {
+    approve.addEventListener("click", async () => {
+      if (!window.confirm(`Approve ${policy.version}? The self-improving view will use it as the active policy.`)) return;
+      approve.disabled = true;
+      try {
+        await postJson(api.selfImprovingPromote, { confirm: true });
+        state.siCache = {};  // results were computed with the old policy
+        await runSelfImproving();
+      } catch (error) {
+        approve.disabled = false;
+        renderRunError(error);
+      }
+    });
+  }
+  panel.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function runSelfImproving() {
+  // Use the company named in the question box, otherwise the company selected in the sidebar.
+  const question = $("askInput").value.trim();
+  const row = (question && findCompanyFromQuestion(question)) || state.rows.find((r) => r.ticker === state.selectedTicker);
+  if (!row) {
+    renderCompanyNotFound(question);
+    return;
+  }
+  const button = $("selfImprovingButton");
+  button.disabled = true;
+  button.textContent = "Comparing…";
+  try {
+    const payload = await fetchCompare(row);
+    renderSelfImproving({ ...payload, company_label: row.company && row.company !== row.ticker ? `${row.company} (${row.ticker})` : row.ticker });
+  } catch (error) {
+    $("selfImprovingPanel").hidden = false;
+    $("selfImprovingBadge").textContent = "unavailable";
+    $("selfImprovingBody").innerHTML = `<p class="si-evidence">${escapeHtml(error.message)}</p>`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Self-improving view";
+  }
+}
+
+$("selfImprovingButton").addEventListener("click", runSelfImproving);
+
+function siBarPair(name, current, learned, { max = 1, digits = 3, lowerIsBetter = false, asPct = false, ci = null } = {}) {
+  const show = (v) => (v === null || v === undefined ? "-" : asPct ? pct(v * 100, 1) : fmt(v, digits));
+  const width = (v) => `${Math.max(0, Math.min(100, (number(v, 0) / max) * 100))}%`;
+  const delta = number(learned) !== null && number(current) !== null ? learned - current : null;
+  // With a bootstrap CI, call it better/worse only when the CI excludes 0.
+  const sign = ci ? (ci[0] > 0 ? 1 : ci[1] < 0 ? -1 : 0) : delta === null ? 0 : Math.sign(delta);
+  const better = !ci ? "" : sign === 0 ? "no clear difference" : (lowerIsBetter ? sign < 0 : sign > 0) ? "better" : "worse";
+  return `<div class="si-metric">
+    <div class="si-metric-name">${escapeHtml(name)}${lowerIsBetter ? " <span>(lower is better)</span>" : ""}</div>
+    <div class="si-metric-row"><span class="si-metric-who">Current</span><span class="si-track"><span class="si-fill baseline" style="width:${width(current)}"></span></span><span class="si-metric-val">${show(current)}</span></div>
+    <div class="si-metric-row"><span class="si-metric-who">Self-improving</span><span class="si-track"><span class="si-fill" style="width:${width(learned)}"></span></span><span class="si-metric-val">${show(learned)}${better ? ` <em class="${better.replace(/ /g, "-")}">${better}</em>` : ""}</span></div>
+  </div>`;
+}
+
+function renderSelfImprovingOverview(data, split, onlyChanged = true) {
+  const panel = $("selfImprovingPanel");
+  panel.hidden = false;
+  const policy = data.policy || {};
+  $("selfImprovingBadge").textContent = `${policy.version || "?"} · ${policy.status === "active" ? "approved" : "candidate, not yet approved"}`;
+  $("selfImprovingBadge").className = `status-pill ${policy.status === "active" ? "risk-low" : "risk-moderate"}`;
+  $("selfImprovingSubtitle").textContent = "Every held-out company: the current critic vs the self-improving critic, checked against what actually happened over the next 60 trading days";
+  const metrics = split === "test" ? policy.test_report : policy.validation;
+  const t = data.tally || {};
+  const changed = (data.companies || []).filter((c) => !onlyChanged || c.label_changed);
+  const verdict = (ok) => (ok ? `<span class="si-ok">✓</span>` : `<span class="si-miss">✗</span>`);
+  const rows = changed.map((c) => {
+    const curOk = c.current_label === c.realized_label;
+    const newOk = c.learned_label === c.realized_label;
+    return `<tr class="${c.label_changed ? "" : "si-same"}">
+      <td>${escapeHtml(c.ticker)}${split === "val" ? ` <small>${escapeHtml(c.as_of)}</small>` : ""}</td>
+      <td>${fmt(c.current_score, 2)} ${siLabelPill(c.current_label)} ${verdict(curOk)}</td>
+      <td>${fmt(c.learned_score, 2)} ${siLabelPill(c.learned_label)} ${verdict(newOk)}${c.learned_review ? ` <span class="status-pill">review</span>` : ""}</td>
+      <td>${siLabelPill(c.realized_label)} <small>${pct(c.realized_pct * 100, 0)} pct</small></td>
+    </tr>`;
+  }).join("");
+  const scopeLabel = split === "test"
+    ? `${data.n} test companies at ${escapeHtml(data.as_of)} (never used for learning or the gate)`
+    : `${data.n} validation company-dates (used for the gate)`;
+
+  $("selfImprovingBody").innerHTML = `
+    <div class="si-toggle">
+      <button type="button" data-split="test" class="${split === "test" ? "active" : ""}">Test companies</button>
+      <button type="button" data-split="val" class="${split === "val" ? "active" : ""}">Validation companies</button>
+      <label><input type="checkbox" id="siOnlyChanged" ${onlyChanged ? "checked" : ""}> only companies whose label changed</label>
+    </div>
+    <p class="si-evidence">${scopeLabel}.</p>
+    <div class="si-tiles">
+      <div class="si-tile"><span>Label accuracy</span><strong>${pct(data.current_accuracy * 100, 1)} → ${pct(data.learned_accuracy * 100, 1)}</strong><small>current → self-improving</small></div>
+      <div class="si-tile"><span>Labels changed</span><strong>${data.label_changed} of ${data.n}</strong><small>${split === "test" ? "companies" : "company-dates"} where the two critics disagree</small></div>
+      <div class="si-tile"><span>When they disagree, who was right?</span><strong>${t.only_learned_right ?? 0} vs ${t.only_current_right ?? 0}</strong><small>self-improving vs current; both wrong on ${t.both_wrong ?? 0} overall</small></div>
+    </div>
+    <div class="si-metrics">
+      ${siBarPair("Spearman ρ vs realized risk", metrics?.baseline?.spearman, metrics?.learned?.spearman, { ci: metrics?.delta_ci95?.spearman })}
+      ${siBarPair("Label macro-F1", metrics?.baseline?.macro_f1, metrics?.learned?.macro_f1, { ci: metrics?.delta_ci95?.macro_f1 })}
+      ${siBarPair("Label accuracy", metrics?.baseline?.accuracy, metrics?.learned?.accuracy, { asPct: true })}
+      ${siBarPair("Rank error (percentile pts)", metrics?.baseline?.rank_mae_pts, metrics?.learned?.rank_mae_pts, { max: 30, digits: 1, lowerIsBetter: true, ci: metrics?.delta_ci95?.rank_mae_pts })}
+    </div>
+    <div class="si-table-wrap"><table class="si-table si-overview">
+      <thead><tr><th>Company</th><th>Current critic</th><th>Self-improving critic</th><th>What actually happened</th></tr></thead>
+      <tbody>${rows || `<tr><td colspan="4">No companies.</td></tr>`}</tbody>
+    </table></div>
+    <p class="si-evidence">"better"/"worse" shown only when the 95% bootstrap CI of the difference excludes 0 (none for accuracy). ✓ = label matched the realized 60-day volatility + drawdown percentile (30/40/30). Current critic: fixed weights 35/25/15/25, cutoffs 3.5/6.0. Self-improving: learned weights ${escapeHtml(Object.entries(policy.weights || {}).map(([k, v]) => `${k} ${Math.round(v * 100)}%`).join(", "))}.</p>`;
+
+  panel.querySelectorAll(".si-toggle button").forEach((b) => b.addEventListener("click", () => runSelfImprovingOverview(b.dataset.split, $("siOnlyChanged").checked)));
+  $("siOnlyChanged").addEventListener("change", (e) => renderSelfImprovingOverview(data, split, e.target.checked));
+}
+
+async function runSelfImprovingOverview(split = "test", onlyChanged = true) {
+  const button = $("selfImprovingOverviewButton");
+  button.disabled = true;
+  try {
+    const data = await fetchJson(`${api.selfImprovingOverview}?split=${split}`);
+    renderSelfImprovingOverview(data, split, onlyChanged);
+    $("selfImprovingPanel").scrollIntoView({ behavior: "smooth", block: "start" });
+  } catch (error) {
+    $("selfImprovingPanel").hidden = false;
+    $("selfImprovingBadge").textContent = "unavailable";
+    $("selfImprovingBody").innerHTML = `<p class="si-evidence">${escapeHtml(error.message)}</p>`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+// "Overall comparison" for ONE company: today's live verdicts plus every past ledger date,
+// each checked against what actually happened over the next 60 trading days.
+function renderCompanyComparison(row, live, hist) {
+  const panel = $("selfImprovingPanel");
+  panel.hidden = false;
+  const policy = hist.policy || live?.policy || {};
+  const who = row.company && row.company !== row.ticker ? `${row.company} (${row.ticker})` : row.ticker;
+  $("selfImprovingSubtitle").textContent = `${who}: current critic vs self-improving critic, today and at past dates against what actually happened over the next 60 trading days`;
+  $("selfImprovingBadge").textContent = `${policy.version || "?"} · ${policy.status === "active" ? "approved" : "candidate, not yet approved"}`;
+  $("selfImprovingBadge").className = `status-pill ${policy.status === "active" ? "risk-low" : "risk-moderate"}`;
+
+  const mark = (ok) => (ok ? `<span class="si-ok">✓</span>` : `<span class="si-miss">✗</span>`);
+  const splitName = { train: "used for learning", val: "validation (gate)", test: "test (never used)" };
+  const past = hist.history || [];
+  const curRight = past.filter((h) => h.current_right).length;
+  const newRight = past.filter((h) => h.learned_right).length;
+  const shown = state.current?.ticker === row.ticker ? state.current.final_output || {} : {};
+  const cur = { score: number(shown.final_risk_score) ?? number(live?.current?.final_risk_score), label: shown.final_risk_label || live?.current?.final_risk_label };
+  const learned = live?.self_improving || {};
+  const delta = cur.score !== null && number(learned.final_risk_score) !== null ? learned.final_risk_score - cur.score : null;
+
+  const todayRow = live ? `<tr class="si-today">
+      <td><strong>Today</strong> <small>live run</small></td>
+      <td>${fmt(cur.score, 2)} ${siLabelPill(cur.label)}</td>
+      <td>${fmt(learned.final_risk_score, 2)} ${siLabelPill(learned.final_risk_label)}${delta === null ? "" : ` <small>(${delta >= 0 ? "+" : ""}${fmt(delta, 2)})</small>`}</td>
+      <td><small>Not known yet: the next 60 trading days</small></td>
+    </tr>` : "";
+  const pastRows = past.slice().reverse().map((h) => `<tr>
+      <td>${escapeHtml(h.as_of)} <small>${escapeHtml(splitName[h.split] || h.split)}</small></td>
+      <td>${fmt(h.current_score, 2)} ${siLabelPill(h.current_label)} ${mark(h.current_right)}</td>
+      <td>${fmt(h.learned_score, 2)} ${siLabelPill(h.learned_label)} ${mark(h.learned_right)}</td>
+      <td>${siLabelPill(h.realized_label)} <small>${pct(h.realized_pct * 100, 0)} pct</small></td>
+    </tr>`).join("");
+  const inSample = past.length && past.every((h) => h.split === "train");
+
+  $("selfImprovingBody").innerHTML = `
+    ${past.length ? `<div class="si-tiles">
+      <div class="si-tile"><span>Right at past dates</span><strong>${curRight} → ${newRight} of ${past.length}</strong><small>current → self-improving</small></div>
+      <div class="si-tile"><span>Today</span><strong>${fmt(cur.score, 2)} → ${fmt(learned.final_risk_score, 2)}</strong><small>${escapeHtml(cur.label || "-")} → ${escapeHtml(learned.final_risk_label || "-")}</small></div>
+    </div>` : ""}
+    <div class="si-table-wrap"><table class="si-table si-overview">
+      <thead><tr><th>Date</th><th>Current critic</th><th>Self-improving critic</th><th>What actually happened</th></tr></thead>
+      <tbody>${todayRow}${pastRows || `<tr><td colspan="4">${escapeHtml(row.ticker)} has no past dates in the learning ledger.</td></tr>`}</tbody>
+    </table></div>
+    <p class="si-evidence">✓ = label matched the realized 60-day volatility + drawdown percentile (30/40/30).${inSample
+      ? ` ${escapeHtml(row.ticker)} was one of the companies the policy learned from, so its past rows are in-sample: a fair check needs a held-out company.`
+      : ""} <button type="button" id="siShowAll" class="link-button">Show all held-out companies</button></p>`;
+  $("siShowAll").addEventListener("click", () => runSelfImprovingOverview("test"));
+  panel.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+async function runCompanyComparison() {
+  const question = $("askInput").value.trim();
+  const row = (question && findCompanyFromQuestion(question)) || state.rows.find((r) => r.ticker === state.selectedTicker);
+  if (!row) {
+    renderCompanyNotFound(question);
+    return;
+  }
+  const button = $("selfImprovingOverviewButton");
+  button.disabled = true;
+  button.textContent = "Comparing…";
+  try {
+    const [live, hist] = await Promise.all([
+      fetchCompare(row).catch(() => null),
+      fetchJson(`/api/self-improving/company/${encodeURIComponent(row.ticker)}`),
+    ]);
+    renderCompanyComparison(row, live, hist);
+  } catch (error) {
+    $("selfImprovingPanel").hidden = false;
+    $("selfImprovingBadge").textContent = "unavailable";
+    $("selfImprovingBody").innerHTML = `<p class="si-evidence">${escapeHtml(error.message)}</p>`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "Overall comparison";
+  }
+}
+
+$("selfImprovingOverviewButton").addEventListener("click", runCompanyComparison);
 
 $("compareForm").addEventListener("submit", (event) => {
   event.preventDefault();

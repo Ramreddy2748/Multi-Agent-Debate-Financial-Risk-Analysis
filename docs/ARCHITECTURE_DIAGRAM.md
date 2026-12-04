@@ -8,18 +8,18 @@ customer-facing application.
 flowchart LR
     %% External data sources
     subgraph SOURCES[External Data Sources]
-        Y[Yahoo Finance<br/>OHLCV and price history]
-        S[SEC EDGAR<br/>company facts and filings]
-        F[FRED API<br/>macro observations]
-        N[NewsAPI<br/>financial headlines]
+        Y[Yahoo Finance\nOHLCV and price history]
+        S[SEC EDGAR\ncompany facts and filings]
+        F[FRED API\nmacro observations]
+        N[NewsAPI\nfinancial headlines]
     end
 
     %% Medallion data platform
     subgraph DATA[Medallion Data Platform]
-        B[Bronze<br/>immutable raw CSV/JSON<br/>source snapshots]
-        CL[Silver Cleaning and Validation<br/>standardized dates, schemas,<br/>duplicates, missing values]
-        SI[Silver<br/>clean CSV and Parquet<br/>validated agent inputs]
-        G[Gold Feature and Risk Layer<br/>company features, risk scores,<br/>freshness and priority metadata]
+        B[Bronze\nimmutable raw CSV/JSON\nsource snapshots]
+        CL[Silver Cleaning and Validation\nstandardized dates, schemas,\nduplicates, missing values]
+        SI[Silver\nclean CSV and Parquet\nvalidated agent inputs]
+        G[Gold Feature and Risk Layer\ncompany features, risk scores,\nfreshness and priority metadata]
     end
 
     Y --> B
@@ -30,8 +30,8 @@ flowchart LR
 
     %% Retrieval and knowledge
     subgraph KNOWLEDGE[Evidence and RAG]
-        VR[Vector Retrieval<br/>ticker-filtered Silver/Gold evidence]
-        FT[Financial Terms RAG<br/>definitions, formulas, thresholds,<br/>priority rules]
+        VR[Vector Retrieval\nticker-filtered Silver/Gold evidence]
+        FT[Financial Terms RAG\ndefinitions, formulas, thresholds,\npriority rules]
     end
 
     SI --> VR
@@ -41,10 +41,10 @@ flowchart LR
 
     %% Agents
     subgraph AGENTS[Specialist Agents]
-        FD[Fundamental Agent<br/>Fine-tuned FinBERT<br/>SEC evidence]
-        MV[Market and Volatility Agent<br/>Mistral 7B LoRA candidate<br/>Qwen LoRA active configuration<br/>rule fallback]
-        SA[Sentiment Agent<br/>ProsusAI FinBERT<br/>NewsAPI headlines<br/>VADER/no-news fallback]
-        MA[Macro Agent<br/>Phi-4-mini Macro v2 LoRA<br/>FRED rule fallback]
+        FD[Fundamental Agent\nFine-tuned FinBERT\nSEC evidence]
+        MV[Market and Volatility Agent\nMistral 7B LoRA candidate\nQwen LoRA active configuration\nrule fallback]
+        SA[Sentiment Agent\nProsusAI FinBERT\nNewsAPI headlines\nVADER/no-news fallback]
+        MA[Macro Agent\nPhi-4-mini Macro v2 LoRA\nFRED rule fallback]
     end
 
     RAG --> FD
@@ -62,11 +62,11 @@ flowchart LR
 
     %% Reliability and debate
     subgraph CONTROL[Reliability and Debate Control]
-        SH[Self-Healing<br/>invalid output, timeout,<br/>low confidence, missing evidence<br/>maximum one retry]
-        DC[Contradiction Detection<br/>label disagreement, score spread,<br/>freshness and fallback checks]
-        RV[Self-Revision<br/>reassessment request with evidence<br/>maximum two rounds]
-        CR[Critic / Orchestrator<br/>Claude when configured<br/>local weighted fallback]
-        PG[Review Guardrails<br/>confidence cap, policy A-H evidence,<br/>review_required decision]
+        SH[Self-Healing\ninvalid output, timeout,\nlow confidence, missing evidence\nmaximum one retry]
+        DC[Contradiction Detection\nlabel disagreement, score spread,\nfreshness and fallback checks]
+        RV[Self-Revision\nreassessment request with evidence\nmaximum two rounds]
+        CR[Critic / Orchestrator\nClaude when configured\nlocal weighted fallback]
+        PG[Review Guardrails\nconfidence cap, policy A-H evidence,\nreview_required decision]
     end
 
     FD --> SH
@@ -81,10 +81,10 @@ flowchart LR
 
     %% Serving layer
     subgraph APP[Application and Operations]
-        API[FastAPI<br/>verdict, debate, compare,<br/>prices, monitoring, /docs]
-        UI[Risk Console Frontend<br/>question input, scorecards,<br/>charts, contradictions, evidence]
-        ART[Artifacts<br/>JSON verdicts, PDFs, reports,<br/>training and evaluation metrics]
-        MON[Monitoring and Lineage<br/>MLflow/local JSONL<br/>latency, confidence, retries]
+        API[FastAPI\nverdict, debate, compare,\nprices, monitoring, /docs]
+        UI[Risk Console Frontend\nquestion input, scorecards,\ncharts, contradictions, evidence]
+        ART[Artifacts\nJSON verdicts, PDFs, reports,\ntraining and evaluation metrics]
+        MON[Monitoring and Lineage\nMLflow/local JSONL\nlatency, confidence, retries]
     end
 
     PG --> API
