@@ -18,8 +18,11 @@ Example:
 
 from __future__ import annotations
 
+from agents.model_lock import MODEL_LOCK, locked
+
 import argparse
 import csv
+from concurrent.futures import ThreadPoolExecutor
 import json
 import math
 import os
@@ -55,12 +58,15 @@ MARKET_LORA_ENABLED = os.getenv("MARKET_LORA_ENABLED", "0").lower() in {"1", "tr
 MARKET_LORA_MAX_NEW_TOKENS = int(os.getenv("MARKET_LORA_MAX_NEW_TOKENS", "48"))
 MARKET_LORA_REMOTE_URL = os.getenv("MARKET_LORA_REMOTE_URL", "").strip()
 MARKET_LORA_REMOTE_TIMEOUT = int(os.getenv("MARKET_LORA_REMOTE_TIMEOUT", "600"))
-MARKET_LORA_FEATURE_SCHEMA = os.getenv("MARKET_LORA_FEATURE_SCHEMA", "market_only_v1")
 FUNDAMENTAL_FINBERT_ENABLED = os.getenv("FUNDAMENTAL_FINBERT_ENABLED", "0").lower() in {"1", "true", "yes"}
 FUNDAMENTAL_FINBERT_MODEL_DIR = Path(os.getenv("FUNDAMENTAL_FINBERT_MODEL_DIR", PROJECT_ROOT / "models" / "fundamental_agent_finbert"))
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.fundamental.finbert import predict_fundamental_finbert
+from agents.market.prompt import FEATURE_SCHEMA as MARKET_LORA_FEATURE_SCHEMA
+from agents.market import live_scoring as market_live
+from agents.market.prompt import build_messages, prompt_for
+from agents.market.remote_client import call_remote, remote_kind
 from agents.orchestrator.policy_evidence import build_policy_evidence_trail
 from agents.sentiment.finbert import run_sentiment_agent
 from agents.shared.financial_rag import build_rag_context
@@ -91,6 +97,30 @@ def _label_from_score(score: float) -> str:
 
 def _clamp_score(score: float) -> float:
     return round(max(1.0, min(10.0, float(score))), 2)
+
+
+def _as_bool(value: Any) -> bool:
+    if isinstance(value, str):
+        return value.strip().lower() in {"true", "1", "yes"}
+    return bool(value)
+
+
+def _sanitize_llm_verdict(result: dict[str, Any]) -> dict[str, Any] | None:
+    """Make an LLM critic verdict consistent with project rules, or reject it."""
+    try:
+        score = _clamp_score(result.get("final_risk_score"))
+    except (TypeError, ValueError):
+        return None
+    try:
+        confidence = float(result.get("confidence", 0.5))
+    except (TypeError, ValueError):
+        confidence = 0.5
+    result["final_risk_score"] = score
+    result["final_risk_label"] = _label_from_score(score)
+    result["confidence"] = round(max(0.0, min(1.0, confidence)), 2)
+    result["disagreement_detected"] = _as_bool(result.get("disagreement_detected"))
+    result["requires_human_review"] = _as_bool(result.get("requires_human_review"))
+    return result
 
 
 def _read_csv(path: Path) -> list[dict[str, str]]:
@@ -170,6 +200,7 @@ def _extract_json_object(text: str) -> dict[str, Any]:
     raise ValueError("LoRA output did not contain valid JSON")
 
 
+@locked
 def _load_market_lora_runtime() -> dict[str, Any] | None:
     global _MARKET_LORA_RUNTIME, _MARKET_LORA_LAST_ERROR
     _MARKET_LORA_LAST_ERROR = None
@@ -193,8 +224,15 @@ def _load_market_lora_runtime() -> dict[str, Any] | None:
 
     try:
         tokenizer = AutoTokenizer.from_pretrained(MARKET_LORA_BASE_MODEL, trust_remote_code=True)
-        use_cuda = torch.cuda.is_available()
-        use_mps = bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
+        requested_device = os.getenv("MODEL_DEVICE", "auto").lower().strip()
+        use_cuda = requested_device == "cuda" or (requested_device == "auto" and torch.cuda.is_available())
+        use_mps = requested_device == "mps" or (
+            requested_device == "auto"
+            and bool(getattr(torch.backends, "mps", None) and torch.backends.mps.is_available())
+        )
+        if requested_device == "cpu":
+            use_cuda = False
+            use_mps = False
         dtype = torch.float16 if use_cuda or use_mps else None
         model = AutoModelForCausalLM.from_pretrained(
             MARKET_LORA_BASE_MODEL,
@@ -213,62 +251,37 @@ def _load_market_lora_runtime() -> dict[str, Any] | None:
         return None
 
 
-def _run_market_lora_remote(features: dict[str, Any]) -> dict[str, Any] | None:
+def _run_market_lora_remote(prompt: dict[str, Any]) -> dict[str, Any] | None:
+    """Send the exact training-format messages to the remote model.
+
+    Works with a Hugging Face Inference Endpoint (default for *.endpoints.huggingface.cloud,
+    auth via HF_TOKEN) or the legacy Modal endpoint; see agents/market/remote_client.py.
+    """
     global _MARKET_LORA_LAST_ERROR
     if not MARKET_LORA_REMOTE_URL:
         return None
 
-    payload = {
-        "ticker": features["ticker"],
-        "feature_schema": MARKET_LORA_FEATURE_SCHEMA,
-        "features": {
-            "annualized_volatility": features["annualized_volatility"],
-            "beta": features["beta"],
-            "max_drawdown": features["max_drawdown"],
-            "price_vs_52w_high_pct": features["price_vs_52w_high_pct"],
-            "ytd_return_pct": features["ytd_return_pct"],
-            "rolling_vol_30d": features["rolling_vol_30d"],
-            "rolling_vol_60d": features["rolling_vol_60d"],
-        },
-        "max_new_tokens": MARKET_LORA_MAX_NEW_TOKENS,
-    }
-    request = urllib.request.Request(
+    candidate, raw = call_remote(
+        prompt["messages"],
         MARKET_LORA_REMOTE_URL,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
+        timeout=MARKET_LORA_REMOTE_TIMEOUT,
+        max_new_tokens=MARKET_LORA_MAX_NEW_TOKENS,
+        ticker=prompt.get("ticker"),
     )
-    try:
-        with urllib.request.urlopen(request, timeout=MARKET_LORA_REMOTE_TIMEOUT) as response:
-            body = response.read().decode("utf-8")
-        parsed = json.loads(body)
-        candidate = None
-        if isinstance(parsed, dict) and isinstance(parsed.get("prediction"), dict):
-            candidate = parsed["prediction"]
-        elif isinstance(parsed, dict) and isinstance(parsed.get("raw_output"), dict):
-            candidate = parsed["raw_output"]
-        elif isinstance(parsed, dict):
-            candidate = parsed
-        if isinstance(candidate, dict):
-            candidate_text = json.dumps(candidate, default=str).lower()
-            if any(term in candidate_text for term in ("json parse error", "parse error", "invalid json")):
-                _MARKET_LORA_LAST_ERROR = "Remote LoRA returned an invalid or truncated JSON prediction."
-                return None
-            return candidate
-        _MARKET_LORA_LAST_ERROR = "Remote LoRA response was not a JSON object."
+    if candidate is None:
+        _MARKET_LORA_LAST_ERROR = f"Remote LoRA ({remote_kind(MARKET_LORA_REMOTE_URL)}) failed: {raw[:300]}"
         return None
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        _MARKET_LORA_LAST_ERROR = f"Remote LoRA HTTP {exc.code}: {detail[:300]}"
+    candidate_text = json.dumps(candidate, default=str).lower()
+    if any(term in candidate_text for term in ("json parse error", "parse error", "invalid json")):
+        _MARKET_LORA_LAST_ERROR = "Remote LoRA returned an invalid or truncated JSON prediction."
         return None
-    except Exception as exc:
-        _MARKET_LORA_LAST_ERROR = f"Remote LoRA failed: {type(exc).__name__}: {exc}"
-        return None
+    return candidate
 
 
-def _run_market_lora(features: dict[str, Any]) -> dict[str, Any] | None:
+def _run_market_lora(prompt: dict[str, Any]) -> dict[str, Any] | None:
+    """Run the market LoRA on a prompt built by ``agents.market.prompt.prompt_for``."""
     global _MARKET_LORA_LAST_ERROR
-    remote_result = _run_market_lora_remote(features)
+    remote_result = _run_market_lora_remote(prompt)
     if remote_result is not None:
         return remote_result
     if MARKET_LORA_REMOTE_URL and _MARKET_LORA_LAST_ERROR:
@@ -283,41 +296,23 @@ def _run_market_lora(features: dict[str, Any]) -> dict[str, Any] | None:
 
         tokenizer = runtime["tokenizer"]
         model = runtime["model"]
-        prompt = json.dumps({
-            "ticker": features["ticker"],
-            "feature_schema": MARKET_LORA_FEATURE_SCHEMA,
-            "task": (
-                "Assess market volatility and price risk. "
-                "Return only strict JSON with risk_score, risk_label, confidence, and explanation."
-            ),
-            "features": {
-                "annualized_volatility": features["annualized_volatility"],
-                "beta": features["beta"],
-                "max_drawdown": features["max_drawdown"],
-                "price_vs_52w_high_pct": features["price_vs_52w_high_pct"],
-                "ytd_return_pct": features["ytd_return_pct"],
-                "rolling_vol_30d": features["rolling_vol_30d"],
-                "rolling_vol_60d": features["rolling_vol_60d"],
-            },
-        })
-        messages = [
-            {"role": "system", "content": "You are a financial risk agent. Return strict JSON."},
-            {"role": "user", "content": prompt},
-        ]
+        messages = prompt["messages"]
         if hasattr(tokenizer, "apply_chat_template") and tokenizer.chat_template:
             text = tokenizer.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)
         else:
             text = f"SYSTEM: {messages[0]['content']}\n\nUSER: {messages[1]['content']}\n\nASSISTANT:"
         device = next(model.parameters()).device
         inputs = tokenizer(text, return_tensors="pt").to(device)
-        with torch.no_grad():
+        with MODEL_LOCK, torch.no_grad():
             outputs = model.generate(
                 **inputs,
                 max_new_tokens=MARKET_LORA_MAX_NEW_TOKENS,
                 do_sample=False,
                 pad_token_id=tokenizer.eos_token_id,
             )
-        decoded = tokenizer.decode(outputs[0], skip_special_tokens=True)
+        # Decode only generated tokens; the prompt itself contains JSON.
+        generated = outputs[0][inputs["input_ids"].shape[-1]:]
+        decoded = tokenizer.decode(generated, skip_special_tokens=True)
         return _extract_json_object(decoded)
     except Exception as exc:
         _MARKET_LORA_LAST_ERROR = f"LoRA inference failed: {type(exc).__name__}: {exc}"
@@ -344,28 +339,42 @@ def predict_market_lora_payload(features: dict[str, Any]) -> dict[str, Any]:
         + min(abs(min(normalized_features["price_vs_52w_high_pct"], 0.0)) / 40.0, 1.0) * 1.0
         + min(abs(min(normalized_features["ytd_return_pct"], 0.0)) / 35.0, 1.0) * 1.0
     )
-    raw = _run_market_lora(normalized_features)
+    # Caller-supplied features (API test helper): wrap them in the shared prompt
+    # format. Live agent runs use prompt_for() so features are point-in-time.
+    supplied = {k: v for k, v in normalized_features.items() if k != "ticker"}
+    raw = _run_market_lora({
+        "ticker": normalized_features["ticker"],
+        "features": supplied,
+        "messages": build_messages(normalized_features["ticker"], None, supplied, []),
+    })
+    baseline = market_live.volatility_percentile(normalized_features["ticker"], SILVER_DIR)
     if raw is None:
+        if baseline:
+            fallback = market_live.combine(None, baseline["percentile"])
+            explanation = "Market LoRA was unavailable; label from the past-volatility percentile."
+        else:
+            fallback = {"risk_score": fallback_score, "risk_label": _label_from_score(fallback_score)}
+            explanation = "Market LoRA was unavailable and no price history exists; legacy rule estimate."
         return {
             "ok": False,
             "claim_type": "MARKET_RULE_BASED",
             "fallback_reason": _MARKET_LORA_LAST_ERROR,
             "prediction": {
-                "risk_score": fallback_score,
-                "risk_label": _label_from_score(fallback_score),
+                "risk_score": fallback["risk_score"],
+                "risk_label": fallback["risk_label"],
                 "confidence": 0.5,
-                "explanation": "Market LoRA was unavailable, so this is a rule fallback estimate.",
+                "explanation": explanation,
             },
             "features": normalized_features,
             "feature_schema": MARKET_LORA_FEATURE_SCHEMA,
         }
-    normalized = _normalize_market_lora_output(raw, normalized_features, fallback_score=fallback_score)
+    normalized = _normalize_market_lora_output(raw, normalized_features, baseline)
     return {
         "ok": True,
         "claim_type": "LORA_MODEL_INFERENCE",
         "model_name": MARKET_LORA_BASE_MODEL,
         "adapter_dir": str(MARKET_LORA_ADAPTER_DIR),
-        "inference_backend": "remote_colab" if MARKET_LORA_REMOTE_URL else "local",
+        "inference_backend": f"remote_{remote_kind(MARKET_LORA_REMOTE_URL)}" if MARKET_LORA_REMOTE_URL else "local",
         "prediction": {
             "risk_score": normalized["risk_score"],
             "risk_label": normalized["risk_label"],
@@ -378,58 +387,79 @@ def predict_market_lora_payload(features: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _normalize_market_lora_output(raw: dict[str, Any], features: dict[str, Any], fallback_score: float) -> dict[str, Any]:
+def _normalize_market_lora_output(
+    raw: dict[str, Any],
+    features: dict[str, Any],
+    baseline: dict[str, Any] | None,
+) -> dict[str, Any]:
+    """Turn a LoRA answer into the evaluated label scheme (Fama-French 30/40/30 percentiles).
+
+    The model's 1-10 score is converted to a percentile with the exact inverse of
+    the scale it was trained on, then cross-checked against the past-volatility
+    percentile (``baseline``). A disagreement of more than a whole band blends
+    the two and lowers confidence. Labels are never read from the model's text.
+    """
     raw_score = _safe_float(
-        raw.get("risk_score")
-        or raw.get("market_risk_score")
-        or raw.get("combined_risk")
-        or raw.get("score"),
-        fallback_score,
+        raw.get("market_risk_score") if raw.get("market_risk_score") is not None else raw.get("risk_score"),
+        None,
     )
-    raw_score = _clamp_score(raw_score or fallback_score)
-    feature_score = _clamp_score(fallback_score)
-    calibration_applied = abs(raw_score - feature_score) >= 2.0
-    score = _clamp_score((raw_score + feature_score) / 2.0 if calibration_applied else raw_score)
-    label = str(raw.get("risk_label") or raw.get("market_risk_label") or _label_from_score(raw_score)).upper()
-    if label not in {"LOW", "MODERATE", "HIGH"}:
-        label = _label_from_score(raw_score)
-    if calibration_applied:
-        label = _label_from_score(score)
+    baseline_pct = baseline["percentile"] if baseline else None
+    model_pct = market_live.model_percentile(_clamp_score(raw_score)) if raw_score is not None else None
+    if model_pct is None and baseline_pct is None:
+        model_pct = 0.5  # nothing usable: neutral middle of the universe
+    final = market_live.combine(model_pct, baseline_pct)
+    calibration_applied = final["calibration_applied"]
     confidence = _safe_float(raw.get("confidence"), 0.65)
     # Model-generated confidence is not calibrated probability. Keep it below
     # certainty even when the adapter emits 1.0.
     confidence = round(max(0.0, min(0.85, confidence or 0.65)), 2)
-    if calibration_applied:
+    if calibration_applied or raw_score is None:
         confidence = min(confidence, 0.55)
-    explanation = str(raw.get("explanation") or raw.get("justification") or "LoRA market volatility model generated the risk estimate.")
+    pct_text = f"{final['percentile']:.0%}"
     if calibration_applied:
         explanation = (
-            f"Model score {raw_score:.2f} conflicted with the independent feature score "
-            f"{feature_score:.2f}; calibrated market score is {score:.2f}."
+            f"Model placed the company at the {model_pct:.0%} percentile but its past volatility is at the "
+            f"{baseline_pct:.0%} percentile; blended to {pct_text} ({final['risk_label']})."
+        )
+    else:
+        explanation = (
+            f"Model places the company at the {pct_text} percentile of the universe for expected volatility "
+            f"over the next 60 trading days: {final['risk_label']} under the 30/40/30 rule."
         )
     return {
-        "risk_score": score,
-        "risk_label": label,
+        "risk_score": final["risk_score"],
+        "risk_label": final["risk_label"],
+        "percentile": final["percentile"],
+        "label_scheme": final["label_scheme"],
         "confidence": confidence,
         "explanation": explanation,
         "raw_output": raw,
         "raw_model_score": raw_score,
-        "feature_rule_score": feature_score,
+        "model_percentile": None if model_pct is None else round(model_pct, 4),
+        "baseline_percentile": None if baseline_pct is None else round(baseline_pct, 4),
         "calibration_applied": calibration_applied,
         "evidence": [
-            f"LoRA adapter {MARKET_LORA_ADAPTER_DIR.name} produced market risk score {score:.2f}.",
-            *([f"Raw LoRA score was {raw_score:.2f}; independent feature score was {feature_score:.2f}."] if calibration_applied else []),
+            f"LoRA adapter {MARKET_LORA_ADAPTER_DIR.name} placed the company at the {pct_text} percentile "
+            f"(score {final['risk_score']:.2f}, {final['risk_label']}).",
+            *([f"Past 60-day volatility percentile is {baseline_pct:.0%}."] if baseline_pct is not None else []),
             f"Annualized volatility is {features['annualized_volatility']:.2%}; beta is {features['beta']:.2f}.",
             f"Max drawdown is {features['max_drawdown']:.2%}.",
             f"Price is {features['price_vs_52w_high_pct']:.2f}% versus its 52-week high.",
+            "Labels: bottom 30% LOW, middle 40% MODERATE, top 30% HIGH (Fama & French 1993 breakpoints).",
         ],
     }
 
 
-def run_fundamental_agent(ticker: str, company_name: Optional[str] = None) -> dict[str, Any]:
-    """Rule implementation matching the fundamental fine-tune target logic."""
+def run_fundamental_agent(ticker: str, company_name: Optional[str] = None, as_of: Optional[str] = None) -> dict[str, Any]:
+    """Rule implementation matching the fundamental fine-tune target logic.
+
+    ``as_of`` keeps only filings whose ``filed`` date is on or before it, so a
+    back-test never sees a report that had not been published yet.
+    """
     ticker = ticker.upper()
     rows = _read_csv(SILVER_DIR / f"silver_edgar_{ticker}.csv")
+    if as_of:
+        rows = [r for r in rows if str(r.get("filed") or "")[:10] and str(r.get("filed"))[:10] <= str(as_of)[:10]]
     row = _latest_row(rows, ("end_date", "filed"))
 
     if not row:
@@ -603,9 +633,14 @@ def run_market_sentiment_agent(ticker: str, company_name: Optional[str] = None) 
         "rolling_vol_30d": rolling_vol_30d,
         "rolling_vol_60d": rolling_vol_60d,
     }
-    lora_result = _run_market_lora(lora_features)
+    # The LoRA must see exactly the training prompt: point-in-time features from
+    # the shared builder, not the snapshot-based features computed above.
+    lora_wanted = MARKET_LORA_ENABLED or bool(MARKET_LORA_REMOTE_URL)
+    lora_prompt = prompt_for(ticker, silver_dir=SILVER_DIR) if lora_wanted else None
+    lora_result = _run_market_lora({**lora_prompt, "ticker": ticker}) if lora_prompt else None
+    baseline = market_live.volatility_percentile(ticker, SILVER_DIR, prompt=lora_prompt)
     if lora_result is not None:
-        normalized_lora = _normalize_market_lora_output(lora_result, lora_features, fallback_score=score)
+        normalized_lora = _normalize_market_lora_output(lora_result, lora_features, baseline)
         return {
             "agent": "Market + Volatility Agent",
             "ticker": ticker,
@@ -616,7 +651,7 @@ def run_market_sentiment_agent(ticker: str, company_name: Optional[str] = None) 
             "confidence": normalized_lora["confidence"],
             "claim_type": "LORA_MODEL_INFERENCE",
             "model_name": MARKET_LORA_BASE_MODEL,
-            "inference_backend": "remote_colab" if MARKET_LORA_REMOTE_URL else "local",
+            "inference_backend": f"remote_{remote_kind(MARKET_LORA_REMOTE_URL)}" if MARKET_LORA_REMOTE_URL else "local",
             "adapter_dir": str(MARKET_LORA_ADAPTER_DIR.relative_to(PROJECT_ROOT) if MARKET_LORA_ADAPTER_DIR.is_relative_to(PROJECT_ROOT) else MARKET_LORA_ADAPTER_DIR),
             "metrics": {
                 "rolling_vol_30d": round(rolling_vol_30d, 6),
@@ -626,9 +661,12 @@ def run_market_sentiment_agent(ticker: str, company_name: Optional[str] = None) 
             "max_drawdown_pct": round(max_drawdown * 100, 2),
                 "price_vs_52w_high_pct": round(price_vs_high, 2),
                 "ytd_return_pct": round(ytd_return, 2),
-                "rule_fallback_score": score,
                 "raw_model_score": normalized_lora["raw_model_score"],
-                "feature_rule_score": normalized_lora["feature_rule_score"],
+                "model_percentile": normalized_lora["model_percentile"],
+                "baseline_percentile": normalized_lora["baseline_percentile"],
+                "percentile": normalized_lora["percentile"],
+                "label_scheme": normalized_lora["label_scheme"],
+                "model_score_scheme": market_live.score_scheme(),
                 "calibration_applied": normalized_lora["calibration_applied"],
             },
             "evidence": normalized_lora["evidence"],
@@ -636,7 +674,7 @@ def run_market_sentiment_agent(ticker: str, company_name: Optional[str] = None) 
                 "Fine-tuned market volatility LoRA adapter was available and used for this specialist verdict."
             ],
             "negative_signals": (
-                ["LoRA score conflicted with independent volatility/beta features; calibrated blend used."]
+                ["LoRA percentile conflicted with the past-volatility percentile by more than one band; blended."]
                 if normalized_lora["calibration_applied"] else []
             ),
             "overall_assessment": normalized_lora["explanation"],
@@ -662,15 +700,31 @@ def run_market_sentiment_agent(ticker: str, company_name: Optional[str] = None) 
     if MARKET_LORA_ENABLED and _MARKET_LORA_LAST_ERROR:
         negative.append(f"Market LoRA fallback reason: {_MARKET_LORA_LAST_ERROR}")
 
+    if baseline is None and not lora_wanted:
+        baseline = market_live.volatility_percentile(ticker, SILVER_DIR)
+    if baseline:
+        # Evaluated fallback: past-volatility percentile, labelled 30/40/30.
+        final = market_live.combine(None, baseline["percentile"])
+        risk_score, risk_label, basis = final["risk_score"], final["risk_label"], (
+            f"its past 60-day volatility ({baseline['annualized_volatility']:.1%}) ranks at the "
+            f"{baseline['percentile']:.0%} percentile of {baseline['reference_companies']} reference companies "
+            "(bottom 30% LOW, middle 40% MODERATE, top 30% HIGH)"
+        )
+        claim_type = "MARKET_VOLATILITY_PERCENTILE"
+    else:
+        risk_score, risk_label = score, _label_from_score(score)
+        basis = "a legacy volatility, beta, drawdown and YTD formula (insufficient history for a percentile)"
+        claim_type = "MARKET_RULE_BASED"
+
     return {
         "agent": "Market + Volatility Agent",
         "ticker": ticker,
         "company": company_name or price_row.get("long_name") or ticker,
         "as_of_date": price_row.get("date"),
-        "risk_score": score,
-        "risk_label": _label_from_score(score),
-        "confidence": 0.80 if price_rows else 0.15,
-        "claim_type": "MARKET_RULE_BASED",
+        "risk_score": risk_score,
+        "risk_label": risk_label,
+        "confidence": 0.80 if baseline else 0.5,
+        "claim_type": claim_type,
         "metrics": {
             "rolling_vol_30d": round(rolling_vol_30d, 6),
             "rolling_vol_60d": round(rolling_vol_60d, 6),
@@ -682,6 +736,8 @@ def run_market_sentiment_agent(ticker: str, company_name: Optional[str] = None) 
             "market_lora_enabled": MARKET_LORA_ENABLED,
             "market_lora_remote_url_configured": bool(MARKET_LORA_REMOTE_URL),
             "market_lora_fallback_reason": _MARKET_LORA_LAST_ERROR,
+            "percentile": None if not baseline else round(baseline["percentile"], 4),
+            "label_scheme": market_live.SCHEME if baseline else "legacy_3.5_6.0",
         },
         "evidence": [
             f"Annualized 30-day volatility is {annual_vol_pct:.2f}%.",
@@ -690,10 +746,7 @@ def run_market_sentiment_agent(ticker: str, company_name: Optional[str] = None) 
         ],
         "positive_signals": positive,
         "negative_signals": negative,
-        "overall_assessment": (
-            f"Market risk is {_label_from_score(score)} based on volatility, beta, "
-            "drawdown, price distance from the 52-week high, and YTD return."
-        ),
+        "overall_assessment": f"Market risk is {risk_label} because {basis}.",
     }
 
 
@@ -836,18 +889,25 @@ def _weighted_critic(agent_outputs: list[dict[str, Any]], query: str = "") -> di
 
     weighted_sum = 0.0
     total_weight = 0.0
+    available_agents: list[str] = []
+    excluded_agents: list[str] = []
     for output in agent_outputs:
         agent = output.get("agent", "")
         score = _safe_float(output.get("risk_score") or output.get("macro_risk_score"))
         if score is None:
+            excluded_agents.append(agent or "Unknown Agent")
             continue
         weight = weights.get(agent, 1.0 / len(agent_outputs))
         weighted_sum += score * weight
         total_weight += weight
+        available_agents.append(agent or "Unknown Agent")
 
-    final_score = _clamp_score(weighted_sum / total_weight) if total_weight else 5.0
-    final_label = _label_from_score(final_score)
-    labels = [o.get("risk_label") for o in agent_outputs if o.get("risk_label")]
+    final_score = _clamp_score(weighted_sum / total_weight) if total_weight else None
+    final_label = _label_from_score(final_score) if final_score is not None else "INSUFFICIENT_EVIDENCE"
+    labels = [
+        o.get("risk_label") for o in agent_outputs
+        if o.get("risk_label") and _safe_float(o.get("risk_score") or o.get("macro_risk_score")) is not None
+    ]
     disagreement = len(set(labels)) > 1
 
     evidence = []
@@ -898,21 +958,32 @@ def _weighted_critic(agent_outputs: list[dict[str, Any]], query: str = "") -> di
         "HIGH": "macro pressure",
     }.get(macro_label, "macro conditions")
 
+    missing_evidence = [
+        f"{output.get('agent', 'Agent')} has no usable risk score and was excluded from aggregation."
+        for output in agent_outputs
+        if _safe_float(output.get("risk_score") or output.get("macro_risk_score")) is None
+    ]
     return {
         "agent": "LLM-Based Critic Agent",
         "critic_type": "llm_based_critic_with_local_fallback",
         "query": query,
         "final_risk_score": final_score,
         "final_risk_label": final_label,
-        "confidence": 0.72 if not disagreement else 0.60,
+        "confidence": (0.72 if not disagreement else 0.60) if total_weight else 0.0,
         "disagreement_detected": disagreement,
+        "requires_human_review": bool(excluded_agents),
+        "available_agents": available_agents,
+        "excluded_agents": excluded_agents,
+        "missing_evidence": missing_evidence,
+        "weights_renormalized": bool(excluded_agents and total_weight),
         "agent_scorecard": evidence,
         "main_risk_drivers": main_risks[:5],
         "risk_offsets": risk_offsets[:5],
         "final_decision": (
-            f"Final risk is {final_label} at {final_score}/10. "
+            f"Final risk is {final_label} at {final_score if final_score is not None else 'unavailable'}/10. "
             f"The critic combined {fundamental_phrase}, {market_phrase}, "
             f"{sentiment_phrase}, and {macro_phrase}."
+            + (" Missing evidence was excluded from the weighted score and requires human review." if excluded_agents else "")
         ),
     }
 
@@ -1153,9 +1224,28 @@ def _system_mode() -> str:
     return "self_healing" if mode in {"self_healing", "self-healing", "healing"} else "baseline"
 
 
+ABSTAIN_LABELS = {"UNAVAILABLE", "INSUFFICIENT_EVIDENCE"}
+
+
+def _is_abstention(output: Any) -> bool:
+    """An agent explicitly declining to score (e.g. Sentiment with zero headlines).
+
+    Abstentions carry no score and must be EXCLUDED from the weighted verdict, not
+    replaced by a neutral 5.0 fallback that would be averaged in.
+    """
+    return (
+        isinstance(output, dict)
+        and bool(output.get("agent"))
+        and output.get("risk_score", output.get("macro_risk_score")) is None
+        and str(output.get("risk_label", "")).upper() in ABSTAIN_LABELS
+    )
+
+
 def _valid_agent_output(output: Any) -> bool:
     if not isinstance(output, dict) or not output.get("agent"):
         return False
+    if _is_abstention(output):
+        return True
     raw_score = output.get("risk_score", output.get("macro_risk_score"))
     try:
         score = float(raw_score)
@@ -1229,6 +1319,81 @@ def _agent_execution_fallback(agent_name: str, error: str, mode: str) -> dict[st
     }
 
 
+def _run_one_specialist(
+    agent_name: str,
+    runner: Any,
+    mode: str,
+    confidence_threshold: float,
+) -> dict[str, Any]:
+    """Run one specialist, including its bounded self-healing retry."""
+    attempts = 2 if mode == "self_healing" else 1
+    last_error = "invalid agent output"
+    for attempt in range(1, attempts + 1):
+        try:
+            output = runner()
+            if not _valid_agent_output(output):
+                raise ValueError("missing agent name, risk label, or numeric score")
+            output = dict(output)
+            output["execution_mode"] = mode
+            output["attempts"] = attempt
+            confidence = _confidence_value(output)
+            if _is_abstention(output):
+                # Retrying cannot create missing evidence; record it and exclude it from the verdict.
+                output["data_quality_warnings"] = [
+                    f"{agent_name} abstained: {output.get('overall_assessment') or 'no usable evidence'}",
+                ]
+                output["excluded_from_verdict"] = True
+                return output
+            low_confidence = confidence is not None and confidence < confidence_threshold
+            if low_confidence and mode == "self_healing" and attempt < attempts:
+                raise ValueError(
+                    f"confidence {confidence:.4f} is below self-healing threshold "
+                    f"{confidence_threshold:.4f}"
+                )
+            serialized_output = json.dumps(output, default=str).lower()
+            failure_signal = any(term in serialized_output for term in (
+                "json parse error", "parse error", "invalid json", "request failed", "timeout", "exception"
+            ))
+            if failure_signal and mode == "self_healing" and attempt < attempts:
+                raise ValueError("agent returned an internal failure signal")
+
+            warnings = []
+            for evidence in [*output.get("evidence", []), *output.get("negative_signals", [])]:
+                text = str(evidence).lower()
+                if any(term in text for term in ("unavailable", "missing", "no news", "fallback")):
+                    warnings.append(str(evidence))
+            if failure_signal:
+                warnings.append(str(output.get("overall_assessment", "Agent reported an internal failure signal.")))
+            if low_confidence:
+                reason = _low_confidence_reason(output, confidence_threshold)
+                output["low_confidence_reason"] = reason
+                warnings.append(reason)
+            claim_type = str(output.get("claim_type", "")).upper()
+            is_fallback = claim_type.endswith("FALLBACK") or "RULE_BASED" in claim_type or bool(output.get("fallback_reason"))
+            if is_fallback:
+                warnings.append(f"{agent_name} returned a fallback estimate.")
+            if warnings:
+                output["data_quality_warnings"] = warnings
+                if mode == "self_healing":
+                    action = (
+                        "retried agent after detecting an internal failure signal" if failure_signal
+                        else "retried agent after detecting low confidence" if low_confidence
+                        else "recorded fallback estimate and reduced confidence" if is_fallback
+                        else "flagged incomplete evidence and reduced confidence"
+                    )
+                    output["healing_actions"] = [action]
+                    try:
+                        output["confidence"] = round(min(float(output.get("confidence", 0.5)), 0.55), 4)
+                    except (TypeError, ValueError):
+                        output["confidence"] = 0.40
+            return output
+        except Exception as exc:
+            last_error = str(exc)
+            if attempt == attempts:
+                return _agent_execution_fallback(agent_name, last_error, mode)
+    return _agent_execution_fallback(agent_name, last_error, mode)
+
+
 def run_specialist_agents(
     ticker: str,
     company_name: str,
@@ -1236,9 +1401,10 @@ def run_specialist_agents(
 ) -> list[dict[str, Any]]:
     """Run all specialists with optional reliability controls.
 
-    Baseline preserves one direct call per agent. Self-healing retries failed or
-    malformed calls, records the recovery action, and emits a conservative
-    structured fallback instead of allowing one agent to crash the debate.
+    All specialists are submitted together so the debate wall-clock time is
+    bounded by the slowest agent rather than the sum of all agent times.
+    Self-healing remains bounded to one retry per specialist and preserves the
+    deterministic scorecard order in the returned list.
     """
     mode = _system_mode()
     confidence_threshold = _self_healing_confidence_threshold()
@@ -1248,79 +1414,13 @@ def run_specialist_agents(
         ("Sentiment Agent", lambda: run_sentiment_agent(ticker, company_name=company_name)),
         ("Macro-Economic Agent", lambda: run_macro_agent_safe(ticker, sector=sector, company_name=company_name)),
     ]
-    outputs: list[dict[str, Any]] = []
-    for agent_name, runner in runners:
-        attempts = 2 if mode == "self_healing" else 1
-        last_error = "invalid agent output"
-        for attempt in range(1, attempts + 1):
-            try:
-                output = runner()
-                if not _valid_agent_output(output):
-                    raise ValueError("missing agent name, risk label, or numeric score")
-                output = dict(output)
-                output["execution_mode"] = mode
-                output["attempts"] = attempt
-                confidence = _confidence_value(output)
-                low_confidence = confidence is not None and confidence < confidence_threshold
-                if low_confidence and mode == "self_healing" and attempt < attempts:
-                    raise ValueError(
-                        f"confidence {confidence:.4f} is below self-healing threshold "
-                        f"{confidence_threshold:.4f}"
-                    )
-                serialized_output = json.dumps(output, default=str).lower()
-                failure_signal = any(term in serialized_output for term in (
-                    "json parse error",
-                    "parse error",
-                    "invalid json",
-                    "request failed",
-                    "timeout",
-                    "exception",
-                ))
-                if failure_signal and mode == "self_healing" and attempt < attempts:
-                    raise ValueError("agent returned an internal failure signal")
-
-                warnings = []
-                for evidence in [
-                    *output.get("evidence", []),
-                    *output.get("negative_signals", []),
-                ]:
-                    text = str(evidence).lower()
-                    if any(term in text for term in ("unavailable", "missing", "no news", "fallback")):
-                        warnings.append(str(evidence))
-                if failure_signal:
-                    warnings.append(str(output.get("overall_assessment", "Agent reported an internal failure signal.")))
-                if low_confidence:
-                    reason = _low_confidence_reason(output, confidence_threshold)
-                    output["low_confidence_reason"] = reason
-                    warnings.append(reason)
-                claim_type = str(output.get("claim_type", "")).upper()
-                is_fallback = claim_type.endswith("FALLBACK") or "RULE_BASED" in claim_type or bool(output.get("fallback_reason"))
-                if is_fallback:
-                    warnings.append(f"{agent_name} returned a fallback estimate.")
-                if warnings:
-                    output["data_quality_warnings"] = warnings
-                    if mode == "self_healing":
-                        action = (
-                            "retried agent after detecting an internal failure signal"
-                            if failure_signal
-                            else "retried agent after detecting low confidence"
-                            if low_confidence
-                            else "recorded fallback estimate and reduced confidence"
-                            if is_fallback
-                            else "flagged incomplete evidence and reduced confidence"
-                        )
-                        output["healing_actions"] = [action]
-                        try:
-                            output["confidence"] = round(min(float(output.get("confidence", 0.5)), 0.55), 4)
-                        except (TypeError, ValueError):
-                            output["confidence"] = 0.40
-                outputs.append(output)
-                break
-            except Exception as exc:
-                last_error = str(exc)
-                if attempt == attempts:
-                    outputs.append(_agent_execution_fallback(agent_name, last_error, mode))
-    return outputs
+    max_workers = max(1, min(len(runners), int(os.getenv("SPECIALIST_MAX_WORKERS", str(len(runners))))))
+    with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="risk-agent") as executor:
+        futures = [
+            executor.submit(_run_one_specialist, name, runner, mode, confidence_threshold)
+            for name, runner in runners
+        ]
+        return [future.result() for future in futures]
 
 
 def run_critic_agent(
@@ -1351,9 +1451,10 @@ def run_critic_agent(
     ]
 
     llm_result = _llm_critic(outputs, query) if use_llm else None
+    final = None
     if llm_result and llm_result.get("critic_type") != "llm_failed_fallback_needed":
-        final = llm_result
-    else:
+        final = _sanitize_llm_verdict(llm_result)
+    if final is None:
         final = _weighted_critic(outputs, query=query)
         if llm_result and llm_result.get("error"):
             final["llm_error"] = llm_result["error"]

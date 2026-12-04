@@ -1,11 +1,14 @@
-"""Colab-ready QLoRA trainer for the Market/Volatility Agent.
+"""QLoRA trainer for the Market/Volatility Agent (any causal LM via --base-model).
+
+Used for every compared model so hyper-parameters are identical across them.
 
 The input JSONL must contain chat-style rows with a ``messages`` field. The
 saved adapter can be loaded by the existing market inference/remote endpoint.
 
-Typical Colab run:
+Typical Colab run (canonical holdout, see agents/evaluation/holdout.py):
   python3 agents/market/train_mistral_7b.py \
-    --train-jsonl data/gold/market_sentiment_finetune_data.jsonl \
+    --train-jsonl data/eval/market_forward/train.jsonl \
+    --eval-jsonl data/eval/market_forward/val.jsonl \
     --output-dir models/market_mistral_7b_lora
 """
 
@@ -13,8 +16,18 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import inspect
+import sys
 from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# Native transformers classes by default (Mistral, Qwen, Llama, Phi-3/4 are all built in).
+# Hub "remote code" for e.g. Phi-4-mini breaks on recent transformers; opt in with TRUST_REMOTE_CODE=1.
+TRUST_REMOTE_CODE = os.getenv("TRUST_REMOTE_CODE", "0") == "1"
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from agents.evaluation.holdout import guard_training_rows, split_fingerprint  # noqa: E402
 
 
 DEFAULT_MODEL = "mistralai/Mistral-7B-Instruct-v0.3"
@@ -45,14 +58,16 @@ def main() -> None:
     parser.add_argument("--batch-size", type=int, default=1)
     parser.add_argument("--grad-accum", type=int, default=8)
     parser.add_argument("--learning-rate", type=float, default=1e-4)
+    parser.add_argument("--eval-jsonl", default=None, help="Validation JSONL (canonical val split). Overrides --eval-fraction.")
     parser.add_argument("--eval-fraction", type=float, default=0.15)
+    parser.add_argument("--allow-holdout-overlap", action="store_true", help="Skip the val/test ticker leakage guard.")
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--no-4bit", action="store_true")
     args = parser.parse_args()
 
     try:
         import torch
-        from datasets import Dataset
+        from datasets import Dataset, DatasetDict
         from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
         from transformers import (
             AutoModelForCausalLM,
@@ -76,8 +91,9 @@ def main() -> None:
     messages = load_messages(train_path, args.limit)
     if len(messages) < 20:
         raise SystemExit(f"Expected at least 20 training examples, found {len(messages)} in {train_path}")
+    guard_training_rows(messages, allow_test=args.allow_holdout_overlap)
 
-    tokenizer = AutoTokenizer.from_pretrained(args.base_model, trust_remote_code=True)
+    tokenizer = AutoTokenizer.from_pretrained(args.base_model, trust_remote_code=TRUST_REMOTE_CODE)
     if tokenizer.pad_token is None:
         tokenizer.pad_token = tokenizer.eos_token
 
@@ -87,7 +103,12 @@ def main() -> None:
         return "\n\n".join(f"{item['role'].upper()}: {item['content']}" for item in row) + tokenizer.eos_token
 
     dataset = Dataset.from_dict({"text": [format_messages(row) for row in messages]})
-    split = dataset.train_test_split(test_size=args.eval_fraction, seed=42)
+    if args.eval_jsonl:
+        eval_messages = load_messages(Path(args.eval_jsonl))
+        eval_dataset = Dataset.from_dict({"text": [format_messages(row) for row in eval_messages]})
+        split = DatasetDict({"train": dataset, "test": eval_dataset})
+    else:
+        split = dataset.train_test_split(test_size=args.eval_fraction, seed=42)
 
     def tokenize(batch):
         encoded = tokenizer(
@@ -116,7 +137,7 @@ def main() -> None:
         torch_dtype=dtype,
         quantization_config=quantization,
         device_map="auto" if torch.cuda.is_available() else None,
-        trust_remote_code=True,
+        trust_remote_code=TRUST_REMOTE_CODE,
     )
     model.config.use_cache = False
     model.gradient_checkpointing_enable()
@@ -131,7 +152,10 @@ def main() -> None:
             lora_dropout=0.05,
             bias="none",
             task_type="CAUSAL_LM",
-            target_modules=["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"],
+            # "all-linear" = every linear layer except the output head. For
+            # Mistral/Qwen/Llama this equals q/k/v/o/gate/up/down; it also works
+            # for architectures with fused projections (e.g. Phi qkv_proj).
+            target_modules="all-linear",
         ),
     )
     model.print_trainable_parameters()
@@ -171,6 +195,9 @@ def main() -> None:
         "base_model": args.base_model,
         "train_examples": len(tokenized["train"]),
         "eval_examples": len(tokenized["test"]),
+        "train_jsonl": args.train_jsonl,
+        "eval_jsonl": args.eval_jsonl,
+        "holdout_fingerprint": split_fingerprint(),
         "epochs": args.epochs,
         "max_length": args.max_length,
         "qlora_4bit": use_4bit,

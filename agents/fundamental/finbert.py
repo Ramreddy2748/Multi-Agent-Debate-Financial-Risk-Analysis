@@ -7,6 +7,8 @@ missing, callers can keep using the deterministic fundamental fallback.
 
 from __future__ import annotations
 
+from agents.model_lock import MODEL_LOCK, locked
+
 import json
 import math
 import os
@@ -114,6 +116,7 @@ def financial_signals(row: dict[str, Any]) -> tuple[list[str], list[str]]:
     return positive, negative
 
 
+@locked
 def _load_runtime(model_dir: str | Path | None = None) -> dict[str, Any] | None:
     global _RUNTIME
     if _RUNTIME is not None:
@@ -154,7 +157,7 @@ def predict_fundamental_finbert(row: dict[str, Any], model_dir: str | Path | Non
         device = runtime["device"]
         text = create_fundamental_text(row)
         encoded = tokenizer(text, truncation=True, max_length=180, return_tensors="pt").to(device)
-        with torch.no_grad():
+        with MODEL_LOCK, torch.no_grad():
             output = model(**encoded)
             probs = torch.softmax(output.logits, dim=1).cpu().numpy()[0]
 

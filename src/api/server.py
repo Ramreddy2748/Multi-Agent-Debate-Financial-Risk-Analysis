@@ -2,15 +2,18 @@
 FastAPI backend for the stock-risk application.
 
 Run:
-    uvicorn src.api.server:app --reload --host 127.0.0.1 --port 8766
+    uvicorn src.api.server:app --host 127.0.0.1 --port 8766 --workers 1
 """
 
 from __future__ import annotations
 
 import csv
 import json
+import logging
 import os
 import sys
+import threading
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -35,10 +38,16 @@ from agents.orchestrator.critic_agent import (
     run_macro_agent_safe,
     run_market_sentiment_agent,
 )
+from agents.market.remote_client import remote_kind
 from agents.orchestrator.debate_state_machine import run_debate_state_machine
 from agents.orchestrator.monitoring import log_verdict_run
 from agents.orchestrator.verdict_report import save_json_verdict, save_pdf_verdict
 from agents.sentiment.finbert import run_sentiment_agent
+
+
+LOGGER = logging.getLogger(__name__)
+APP_STARTED_AT = datetime.now(timezone.utc).isoformat()
+MODEL_WARMUP_COMPLETED = False
 
 
 FRONTEND_DIR = PROJECT_ROOT / "frontend"
@@ -48,6 +57,46 @@ MONITORING_PATH = DATA_DIR / "gold" / "monitoring_runs.jsonl"
 CHAT_TRAINING_CANDIDATES_PATH = DATA_DIR / "gold" / "chat_training_candidates.jsonl"
 CHAT_FEEDBACK_PATH = DATA_DIR / "gold" / "chat_feedback.jsonl"
 FEATURE_PRIORITY_PATH = DATA_DIR / "gold" / "feature_priority_scores.csv"
+VERDICT_CACHE_TTL_SECONDS = int(os.getenv("VERDICT_CACHE_TTL_SECONDS", "300"))
+_VERDICT_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_VERDICT_CACHE_LOCK = threading.Lock()
+
+
+def _verdict_input_fingerprint(ticker: str) -> tuple[tuple[str, int, int], ...]:
+    """Return a lightweight freshness fingerprint for cache invalidation."""
+    paths = [
+        GOLD_PATH,
+        DATA_DIR / "silver" / f"silver_prices_{ticker}.csv",
+        DATA_DIR / "silver" / f"silver_edgar_{ticker}.csv",
+        DATA_DIR / "silver" / "silver_news_sentiment.csv",
+        PROJECT_ROOT / "agents" / "macro" / "macro_v2" / "latest_forecast_per_sector.json",
+        PROJECT_ROOT / "agents" / "macro" / "macro_v2" / "predictions_all.csv",
+    ]
+    fingerprint = []
+    for path in paths:
+        try:
+            stat = path.stat()
+            fingerprint.append((str(path), stat.st_mtime_ns, stat.st_size))
+        except FileNotFoundError:
+            fingerprint.append((str(path), 0, 0))
+    return tuple(fingerprint)
+
+
+def _verdict_cache_key(request: VerdictRequest, ticker: str, sector: str, company_name: str) -> str:
+    return json.dumps(
+        {
+            "ticker": ticker,
+            "company": company_name,
+            "sector": sector,
+            "query": request.query.strip(),
+            "mode": request.mode,
+            "use_llm": request.use_llm,
+            "system_mode": os.getenv("SYSTEM_MODE", "baseline"),
+            "inputs": _verdict_input_fingerprint(ticker),
+        },
+        sort_keys=True,
+        default=str,
+    )
 
 
 class VerdictRequest(BaseModel):
@@ -57,6 +106,16 @@ class VerdictRequest(BaseModel):
     query: str = ""
     mode: Literal["critic", "debate"] = "critic"
     use_llm: bool = False
+
+
+class SelfImprovingRequest(BaseModel):
+    ticker: str = Field(..., min_length=1, max_length=12)
+    company: str | None = None
+    sector: str | None = None
+
+
+class PromoteRequest(BaseModel):
+    confirm: bool = False
 
 
 class CompareRequest(BaseModel):
@@ -309,11 +368,19 @@ def _model_registry() -> list[dict[str, Any]]:
         {
             "agent": "Market + Volatility Agent",
             "model": os.getenv("MARKET_LORA_BASE_MODEL", "Qwen/Qwen2.5-1.5B-Instruct") + " + LoRA",
-            "backend": "remote_colab" if os.getenv("MARKET_LORA_REMOTE_URL") else "local_transformers",
-            "status": "active" if os.getenv("MARKET_LORA_ENABLED", "0").lower() in {"1", "true", "yes"} else "fallback_rules",
+            "backend": (
+                f"remote_{remote_kind(os.environ['MARKET_LORA_REMOTE_URL'])}"
+                if os.getenv("MARKET_LORA_REMOTE_URL", "").strip() else "local_transformers"
+            ),
+            "status": (
+                "active"
+                if os.getenv("MARKET_LORA_ENABLED", "0").lower() in {"1", "true", "yes"}
+                or os.getenv("MARKET_LORA_REMOTE_URL", "").strip()
+                else "fallback_rules"
+            ),
             "claim_type": "LORA_MODEL_INFERENCE",
-            "data": "Yahoo price and volatility features + Gold risk labels",
-            "train_examples": _count_jsonl(DATA_DIR / "gold" / "market_sentiment_finetune_data.jsonl"),
+            "data": "Point-in-time Yahoo price features -> realized volatility over the next 60 trading days",
+            "train_examples": _count_jsonl(DATA_DIR / "eval" / "market_forward" / "train.jsonl"),
             "model_dir": str(configured_lora_dir.relative_to(PROJECT_ROOT) if configured_lora_dir.is_relative_to(PROJECT_ROOT) else configured_lora_dir),
             "metrics": {},
             "training": _training_series(configured_lora_dir),
@@ -748,6 +815,49 @@ app = FastAPI(
     description="Production-style API for company risk scores, verdicts, debate, and monitoring lineage.",
 )
 
+
+@app.on_event("startup")
+def warm_model_runtimes() -> None:
+    """Load enabled local models once when the API process starts.
+
+    The agent modules retain these runtimes in module-level caches. Keeping
+    startup loading explicit prevents the first user request from paying the
+    model-load cost and makes repeated loading visible as a process restart.
+    """
+    global MODEL_WARMUP_COMPLETED
+    LOGGER.info("API process started: pid=%s started_at=%s", os.getpid(), APP_STARTED_AT)
+
+    if os.getenv("FUNDAMENTAL_FINBERT_ENABLED", "0").lower() in {"1", "true", "yes"}:
+        try:
+            from agents.fundamental.finbert import _load_runtime
+
+            _load_runtime()
+            LOGGER.info("Fundamental FinBERT runtime warmed and cached")
+        except Exception as exc:
+            LOGGER.warning("Fundamental FinBERT warmup failed: %s", exc)
+
+    try:
+        from agents.sentiment.finbert import _load_sentiment_finbert_runtime
+
+        _load_sentiment_finbert_runtime()
+        LOGGER.info("Sentiment FinBERT runtime warmed and cached")
+    except Exception as exc:
+        LOGGER.warning("Sentiment FinBERT warmup failed: %s", exc)
+
+    market_enabled = os.getenv("MARKET_LORA_ENABLED", "0").lower() in {"1", "true", "yes"}
+    remote_market = bool(os.getenv("MARKET_LORA_REMOTE_URL", "").strip())
+    if market_enabled and not remote_market:
+        try:
+            from agents.orchestrator.critic_agent import _load_market_lora_runtime
+
+            _load_market_lora_runtime()
+            LOGGER.info("Market LoRA runtime warmed and cached")
+        except Exception as exc:
+            LOGGER.warning("Market LoRA warmup failed: %s", exc)
+
+    MODEL_WARMUP_COMPLETED = True
+    LOGGER.info("Model warmup completed: pid=%s", os.getpid())
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://127.0.0.1:8766", "http://localhost:8766"],
@@ -766,7 +876,39 @@ def index() -> RedirectResponse:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "gold_table": GOLD_PATH.exists(), "companies": len(_gold_rows())}
+    return {
+        "ok": True,
+        "pid": os.getpid(),
+        "started_at": APP_STARTED_AT,
+        "model_warmup_completed": MODEL_WARMUP_COMPLETED,
+        "verdict_cache_ttl_seconds": VERDICT_CACHE_TTL_SECONDS,
+        "cached_verdicts": len(_VERDICT_CACHE),
+        "gold_table": GOLD_PATH.exists(),
+        "companies": len(_gold_rows()),
+    }
+
+
+@app.get("/api/runtime")
+def runtime_status() -> dict[str, Any]:
+    """Expose cache state without exposing model weights or secrets."""
+    from agents.fundamental.finbert import _RUNTIME as fundamental_runtime
+    from agents.orchestrator.critic_agent import _MARKET_LORA_RUNTIME as market_runtime
+    from agents.sentiment.finbert import _SENTIMENT_FINBERT_RUNTIME as sentiment_runtime
+
+    return {
+        "pid": os.getpid(),
+        "started_at": APP_STARTED_AT,
+        "model_warmup_completed": MODEL_WARMUP_COMPLETED,
+        "fundamental_finbert_cached": fundamental_runtime is not None,
+        "sentiment_finbert_cached": sentiment_runtime is not None,
+        "market_lora_cached": market_runtime is not None,
+        "market_lora_remote": bool(os.getenv("MARKET_LORA_REMOTE_URL", "").strip()),
+        "market_lora_endpoint_configured": bool(os.getenv("MARKET_LORA_REMOTE_URL", "").strip()),
+        "specialist_max_workers": int(os.getenv("SPECIALIST_MAX_WORKERS", "4")),
+        "verdict_cache_ttl_seconds": VERDICT_CACHE_TTL_SECONDS,
+        "cached_verdicts": len(_VERDICT_CACHE),
+        "reload_warning": "Do not use Uvicorn --reload; verdict artifacts are written under data/.",
+    }
 
 
 @app.get("/api/models/training")
@@ -932,6 +1074,17 @@ def generate_verdict(request: VerdictRequest) -> dict[str, Any]:
     row = _find_company(ticker)
     sector = request.sector or row.get("sector") or "General"
     company_name = request.company or row.get("company") or ticker
+    cache_key = _verdict_cache_key(request, ticker, sector, company_name)
+
+    if VERDICT_CACHE_TTL_SECONDS > 0:
+        with _VERDICT_CACHE_LOCK:
+            cached = _VERDICT_CACHE.get(cache_key)
+            if cached and time.monotonic() - cached[0] < VERDICT_CACHE_TTL_SECONDS:
+                response = dict(cached[1])
+                response["cached"] = True
+                return response
+            if cached:
+                _VERDICT_CACHE.pop(cache_key, None)
 
     if request.mode == "debate":
         report = run_debate_state_machine(
@@ -960,15 +1113,201 @@ def generate_verdict(request: VerdictRequest) -> dict[str, Any]:
         run_type = "critic_verdict"
 
     tracking = log_verdict_run(report, run_type=run_type, artifact_paths=artifact_paths)
-    return {
+    response = {
         "ok": True,
         "ticker": ticker,
         "mode": request.mode,
+        "cached": False,
         "report": report,
         "tracking": tracking,
         "json_url": f"/data/verdicts/{ticker}_risk_verdict.json",
         "pdf_url": f"/data/verdicts/{ticker}_risk_verdict.pdf" if pdf_path else None,
     }
+    if VERDICT_CACHE_TTL_SECONDS > 0:
+        with _VERDICT_CACHE_LOCK:
+            _VERDICT_CACHE[cache_key] = (time.monotonic(), response)
+    return response
+
+
+# ── Self-improving critic ───────────────────────────────────────────────────
+# The current critic and the learned policy score the SAME agent outputs, so the
+# comparison isolates what learning from outcomes changes.
+
+LIVE_PREDICTIONS_PATH = DATA_DIR / "learning" / "live_predictions.jsonl"
+
+
+def _current_view(final: dict[str, Any]) -> dict[str, Any]:
+    from agents.learning.policy import BASELINE_WEIGHTS
+    from agents.learning.ledger import AGENTS
+
+    return {
+        "final_risk_score": final.get("final_risk_score"),
+        "final_risk_label": final.get("final_risk_label"),
+        "requires_human_review": bool(final.get("requires_human_review")),
+        "review_reasons": final.get("quality_review_reasons") or [],
+        "confidence": final.get("confidence"),
+        "weights": {AGENTS[k]: v for k, v in BASELINE_WEIGHTS.items()},
+        "label_rule": "score <= 3.5 LOW, <= 6.0 MODERATE, else HIGH (fixed, uncited)",
+    }
+
+
+@app.get("/api/self-improving/status")
+def self_improving_status() -> dict[str, Any]:
+    from agents.learning import policy as learned
+
+    active, candidate = learned.load("active"), learned.load("candidate")
+    return {
+        "active": learned.summary(active),
+        "candidate": learned.summary(candidate),
+        "in_use": (active or candidate or {}).get("version"),
+        "ledger_rows": max(0, sum(1 for _ in learned.LEDGER_PATH.open()) - 1) if learned.LEDGER_PATH.exists() else 0,
+    }
+
+
+@app.get("/api/self-improving/overview")
+def self_improving_overview(split: Literal["test", "val"] = "test") -> dict[str, Any]:
+    """Current vs self-improving verdicts for every held-out company, against what actually happened."""
+    from agents.learning import policy as learned
+
+    policy = learned.load("best")
+    if policy is None:
+        raise HTTPException(status_code=409, detail="No learned policy yet. Build the ledger and run: python3 -m agents.learning.policy learn")
+    return {"ok": True, "policy": learned.summary(policy), **learned.overview(policy, split=split)}
+
+
+@app.get("/api/self-improving/company/{ticker}")
+def self_improving_company(ticker: str) -> dict[str, Any]:
+    """One company's current vs self-improving verdicts at past dates, against what actually happened."""
+    from agents.learning import policy as learned
+
+    policy = learned.load("best")
+    if policy is None:
+        raise HTTPException(status_code=409, detail="No learned policy yet. Build the ledger and run: python3 -m agents.learning.policy learn")
+    return {"ok": True, "policy": learned.summary(policy), **learned.company_history(policy, ticker)}
+
+
+@app.get("/api/self-improving/scores")
+def self_improving_scores() -> dict[str, Any]:
+    """Raw vs self-improving score for every company with a saved verdict (no model calls).
+
+    Raw is the verdict the dashboard shows (debate if present, else critic); the learned
+    policy is applied to that same report's saved agent outputs.
+    """
+    from agents.learning import policy as learned
+
+    policy = learned.load("best")
+    if policy is None:
+        return {"policy_version": None, "scores": {}}
+    # Latest live run per ticker (written by /compare) under this policy: same numbers as the top card.
+    live: dict[str, Any] = {}
+    if LIVE_PREDICTIONS_PATH.exists():
+        for line in LIVE_PREDICTIONS_PATH.read_text(encoding="utf-8").splitlines():
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if rec.get("policy_version") == policy.get("version") and rec.get("ticker"):
+                live[rec["ticker"]] = {**rec["learned"], "logged_at": rec.get("logged_at")}
+    scores: dict[str, Any] = {}
+    for path in sorted((DATA_DIR / "verdicts").glob("*_risk_verdict.json")):
+        ticker = path.name.removesuffix("_risk_verdict.json")
+        report_path = _debate_path(ticker)
+        report = _read_json(report_path) or {}
+        if not report.get("final_output") or not report.get("agent_outputs"):
+            report_path, report = path, _read_json(path) or {}
+        final, outputs = report.get("final_output") or {}, report.get("agent_outputs") or []
+        raw = _safe_float(final.get("final_risk_score"))
+        improved = live.get(ticker)
+        source = "live" if improved is not None else "saved"
+        if improved is None and outputs:
+            try:
+                improved = learned.apply_to_outputs(policy, outputs)
+            except Exception:  # an old report with an unexpected shape
+                improved = None
+        if raw is None or improved is None:
+            continue
+        scores[ticker] = {
+            "raw": raw,
+            "raw_label": final.get("final_risk_label"),
+            "learned": improved["final_risk_score"],
+            "learned_label": improved["final_risk_label"],
+            "delta": round(float(improved["final_risk_score"]) - raw, 2),
+            "source": source,  # live = fresh agent run; saved = agent scores from the saved verdict file
+            "as_of": improved.get("logged_at") if source == "live" else datetime.fromtimestamp(report_path.stat().st_mtime, timezone.utc).isoformat(timespec="seconds"),
+        }
+    return {"policy_version": policy.get("version"), "scores": scores}
+
+
+@app.post("/api/self-improving/compare")
+def self_improving_compare(request: SelfImprovingRequest) -> dict[str, Any]:
+    from agents.learning import policy as learned
+
+    policy = learned.load("best")
+    if policy is None:
+        raise HTTPException(status_code=409, detail="No learned policy yet. Build the ledger and run: python3 -m agents.learning.policy learn")
+    verdict = generate_verdict(VerdictRequest(ticker=request.ticker, company=request.company, sector=request.sector))
+    report = verdict["report"]
+    outputs = report.get("agent_outputs") or []
+    current = _current_view(report.get("final_output") or {})
+    improved = learned.apply_to_outputs(policy, outputs)
+    if improved is None:
+        raise HTTPException(status_code=422, detail="No agent produced a usable score for this company.")
+
+    changes = []
+    if current["final_risk_label"] != improved["final_risk_label"]:
+        changes.append(f"Label changes from {current['final_risk_label']} to {improved['final_risk_label']}.")
+    try:
+        delta = round(float(improved["final_risk_score"]) - float(current["final_risk_score"]), 2)
+    except (TypeError, ValueError):
+        delta = None
+    if delta is not None and abs(delta) >= 0.05:
+        changes.append(f"Score moves {delta:+.2f} ({current['final_risk_score']} → {improved['final_risk_score']}).")
+    if current["requires_human_review"] != improved["requires_human_review"]:
+        changes.append("Human review " + ("is now required." if improved["requires_human_review"] else "is no longer required."))
+    top = max(improved["contributions"], key=lambda c: c["effective_weight"])
+    changes.append(f"Biggest learned driver: {top['agent']} ({top['effective_weight']:.0%} of the weight vs {top['baseline_weight']:.0%} today).")
+
+    record = {
+        "logged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "ticker": verdict["ticker"],
+        "as_of_dates": {o.get("agent"): o.get("as_of_date") for o in outputs},
+        "scores": learned.scores_from_outputs(outputs),
+        "current": {k: current[k] for k in ("final_risk_score", "final_risk_label", "requires_human_review")},
+        "learned": {k: improved[k] for k in ("final_risk_score", "final_risk_label", "requires_human_review")},
+        "policy_version": policy["version"],
+    }
+    LIVE_PREDICTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with LIVE_PREDICTIONS_PATH.open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+    return {
+        "ok": True,
+        "ticker": verdict["ticker"],
+        "cached_verdict": verdict.get("cached", False),
+        "agent_outputs": [
+            {"agent": o.get("agent"), "risk_score": o.get("risk_score", o.get("macro_risk_score")),
+             "risk_label": o.get("risk_label"), "claim_type": o.get("claim_type")}
+            for o in outputs
+        ],
+        "current": current,
+        "self_improving": improved,
+        "changes": changes,
+        "policy": learned.summary(policy),
+    }
+
+
+@app.post("/api/self-improving/promote")
+def self_improving_promote(request: PromoteRequest) -> dict[str, Any]:
+    """Human approval step: make the gated candidate the active policy."""
+    from agents.learning import policy as learned
+
+    if not request.confirm:
+        raise HTTPException(status_code=400, detail="Set confirm=true to approve the candidate policy.")
+    try:
+        promoted = learned.promote()
+    except SystemExit as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
+    return {"ok": True, "active": learned.summary(promoted)}
 
 
 @app.get("/api/monitoring")

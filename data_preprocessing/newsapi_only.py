@@ -34,6 +34,7 @@ if str(PROJECT_ROOT) not in sys.path:
 import config
 from data_preprocessing import clean
 from data_preprocessing.ingest import _load_api_key
+from data_preprocessing.news_store import merge_news_rows
 
 
 GOLD_PATH = PROJECT_ROOT / config.LOCAL_GOLD / "gold_risk_scores_ALL.csv"
@@ -103,28 +104,9 @@ def _request_error_message(exc: Exception) -> str:
 
 
 def _save_raw(rows: list[dict[str, Any]], existing: pd.DataFrame) -> pd.DataFrame:
-    new_df = pd.DataFrame(rows)
-    combined = pd.concat([existing, new_df], ignore_index=True) if not existing.empty else new_df
-    if not combined.empty and "url" in combined.columns:
-        combined["url"] = combined["url"].fillna("").astype(str).str.strip()
-        with_url = combined[combined["url"] != ""].drop_duplicates(subset=["url"], keep="last")
-        without_url = combined[combined["url"] == ""].drop_duplicates(
-            subset=["ticker", "published_at", "title"],
-            keep="last",
-        )
-        combined = pd.concat([with_url, without_url], ignore_index=True)
-    if not combined.empty and "published_at" in combined.columns:
-        # Different ingestion scripts have historically written published_at in different
-        # string formats (ISO8601 "...Z" here vs. space-separated "+00:00" elsewhere).
-        # Normalize to one consistent ISO8601 string before saving, so a mixed-format
-        # bronze file never causes to_datetime() to silently NaT (and groupby-drop) a batch.
-        combined["published_at"] = pd.to_datetime(
-            combined["published_at"], format="mixed", utc=True, errors="coerce"
-        ).dt.strftime("%Y-%m-%dT%H:%M:%SZ")
-        combined = combined.dropna(subset=["published_at"])
-    BRONZE_NEWS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    combined.to_csv(BRONZE_NEWS_PATH, index=False)
-    return combined
+    if not existing.empty and not BRONZE_NEWS_PATH.exists():
+        existing.to_csv(BRONZE_NEWS_PATH, index=False)
+    return merge_news_rows(BRONZE_NEWS_PATH, rows)
 
 
 def _save_progress(done: list[str], stopped_reason: str | None = None) -> None:
