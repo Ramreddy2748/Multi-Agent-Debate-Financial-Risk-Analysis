@@ -391,7 +391,12 @@ def fetch_news(
     news_df = news_df.drop_duplicates(subset=["url"])
     log.info(f"  Total: {len(news_df):,} unique articles")
 
-    path = _save_bronze(news_df, "newsapi_headlines_raw.csv")
+    # News is cumulative. Merge with the existing Bronze file so a later
+    # ingestion run cannot erase headlines collected for earlier tickers.
+    from data_preprocessing.news_store import merge_news_rows
+    path = str(Path(config.LOCAL_BRONZE) / "newsapi_headlines_raw.csv")
+    merged = merge_news_rows(path, news_df)
+    log.info(f"  ✔ Bronze news merged: {path} ({len(merged):,} rows)")
     if upload_gcs:
         _upload_to_gcs(path, "bronze/news/newsapi_headlines_raw.csv")
 
