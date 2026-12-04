@@ -7,22 +7,35 @@ Recommended in Colab/GPU:
   python3 agents/market/evaluate_lora.py \
     --base-model Qwen/Qwen2.5-1.5B-Instruct \
     --adapter-dir models/market_sentiment_lora \
-    --test-jsonl data/gold/market_sentiment_finetune_data.jsonl \
-    --output-json models/market_sentiment_lora/evaluation_metrics.json \
-    --limit 50
+    --test-jsonl data/eval/market_forward/test.jsonl \
+    --output-json models/market_sentiment_lora/evaluation_metrics.json
+
+Always score on the canonical test split (agents/evaluation/holdout.py) and do
+not pass --limit for reported numbers, so every market model sees identical rows.
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import os
 import random
 import re
+import sys
 import urllib.error
 import urllib.request
 from collections import Counter
 from pathlib import Path
 from typing import Any
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+# Native transformers classes by default (Mistral, Qwen, Llama, Phi-3/4 are all built in).
+# Hub "remote code" for e.g. Phi-4-mini breaks on recent transformers; opt in with TRUST_REMOTE_CODE=1.
+TRUST_REMOTE_CODE = os.getenv("TRUST_REMOTE_CODE", "0") == "1"
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from agents.evaluation.holdout import split_fingerprint  # noqa: E402
+from agents.market.remote_client import call_remote  # noqa: E402
 
 
 LABELS = ["LOW", "MODERATE", "HIGH"]
@@ -104,6 +117,7 @@ def _load_examples(path: Path) -> list[dict[str, Any]]:
                 "features": features,
                 "target_label": target_label,
                 "target_score": _score_from_payload(target_payload),
+                "meta": item.get("meta") or {},
             })
     return examples
 
@@ -119,37 +133,14 @@ def _remote_prediction_payload(response_payload: dict[str, Any]) -> dict[str, An
 
 
 def _run_remote_prediction(example: dict[str, Any], remote_url: str, timeout: int, max_new_tokens: int) -> tuple[dict[str, Any] | None, str]:
-    features = example.get("features") or {}
-    payload = {
-        "ticker": example.get("ticker") or "UNKNOWN",
-        "features": {
-            "annualized_volatility": features.get("annualized_volatility", 0.0),
-            "beta": features.get("beta", 1.0),
-            "max_drawdown": features.get("max_drawdown", 0.0),
-            "price_vs_52w_high_pct": features.get("price_vs_52w_high_pct", 0.0),
-            "ytd_return_pct": features.get("ytd_return_pct", 0.0),
-            "rolling_vol_30d": features.get("rolling_vol_30d", 0.0),
-            "rolling_vol_60d": features.get("rolling_vol_60d", 0.0),
-        },
-        "max_new_tokens": max_new_tokens,
-    }
-    request = urllib.request.Request(
-        remote_url,
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-        method="POST",
-    )
-    try:
-        with urllib.request.urlopen(request, timeout=timeout) as response:
-            body = response.read().decode("utf-8")
-        parsed = json.loads(body)
-        prediction = _remote_prediction_payload(parsed)
-        return prediction, json.dumps(parsed)
-    except urllib.error.HTTPError as exc:
-        detail = exc.read().decode("utf-8", errors="replace")
-        return None, f"HTTP {exc.code}: {detail[:500]}"
-    except Exception as exc:
-        return None, f"{type(exc).__name__}: {exc}"
+    # Same client and same stored system+user messages as the live app, so a
+    # remote evaluation (HF Inference Endpoint or Modal) matches serving exactly.
+    messages = [
+        {"role": "system", "content": example["system"]},
+        {"role": "user", "content": example["user"]},
+    ]
+    return call_remote(messages, remote_url, timeout=timeout, max_new_tokens=max_new_tokens,
+                       ticker=example.get("ticker") or "UNKNOWN")
 
 
 def _macro_f1(y_true: list[str], y_pred: list[str]) -> float:
@@ -182,7 +173,8 @@ def main() -> None:
     parser.add_argument("--predictions-jsonl", default=None)
     parser.add_argument("--limit", type=int, default=None)
     parser.add_argument("--seed", type=int, default=42)
-    parser.add_argument("--max-new-tokens", type=int, default=96)
+    parser.add_argument("--max-new-tokens", type=int, default=48,
+                        help="Keep equal to the app's MARKET_LORA_MAX_NEW_TOKENS (48) so eval matches serving.")
     parser.add_argument("--no-4bit", action="store_true")
     parser.add_argument("--remote-url", default="", help="Optional Colab/ngrok /predict endpoint. Skips local model loading.")
     parser.add_argument("--remote-timeout", type=int, default=120)
@@ -227,13 +219,13 @@ def main() -> None:
             if use_4bit else None
         )
 
-        tokenizer = AutoTokenizer.from_pretrained(args.base_model, trust_remote_code=True)
+        tokenizer = AutoTokenizer.from_pretrained(args.base_model, trust_remote_code=TRUST_REMOTE_CODE)
         model = AutoModelForCausalLM.from_pretrained(
             args.base_model,
             torch_dtype=torch.float16 if torch.cuda.is_available() else None,
             quantization_config=quantization_config,
             device_map="auto" if torch.cuda.is_available() else None,
-            trust_remote_code=True,
+            trust_remote_code=TRUST_REMOTE_CODE,
         )
         model = PeftModel.from_pretrained(model, str(adapter_dir) if adapter_dir.exists() else args.adapter_dir)
         model.eval()
@@ -288,6 +280,7 @@ def main() -> None:
             "ticker": example["ticker"],
             "target_label": target_label,
             "target_score": example["target_score"],
+            "meta": example["meta"],
             "pred_label": pred_label,
             "pred_score": pred_score,
             "parsed": parsed,
@@ -302,6 +295,8 @@ def main() -> None:
         "inference_backend": "remote_endpoint" if args.remote_url else "local_transformers",
         "remote_url_configured": bool(args.remote_url),
         "test_jsonl": args.test_jsonl,
+        "holdout_fingerprint": split_fingerprint(),
+        "limit": args.limit,
         "eval_examples_requested": len(examples),
         "eval_examples_parsed": len(y_true),
         "parse_success_rate": round(parse_success / len(examples), 4) if examples else 0.0,
