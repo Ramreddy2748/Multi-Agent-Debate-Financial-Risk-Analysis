@@ -1,9 +1,18 @@
 import csv
+import datetime
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+from agents.evaluation import feature_priority
 from agents.evaluation.feature_priority import build_priority_rows
+
+
+class _FixedDate(datetime.date):
+    @classmethod
+    def today(cls):
+        return cls(2026, 10, 11)
 
 
 class FeaturePriorityTests(unittest.TestCase):
@@ -38,7 +47,10 @@ class FeaturePriorityTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            rows = build_priority_rows(gold, silver)
+            # Freshness is measured against today's date; pin it to the day after the
+            # fixture data so the test does not start failing as the calendar moves on.
+            with patch.object(feature_priority, "date", _FixedDate):
+                rows = build_priority_rows(gold, silver)
 
         agents = {row["agent"] for row in rows}
         self.assertEqual(len(rows), 19)
