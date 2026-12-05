@@ -185,13 +185,15 @@ def chapter3(r):
         ["Eval", "Forward market prompts", "4", "1,579", "Point-in-time prompts with 30/40/30 labels"],
         ["Learning", "Outcome ledgers", "3", "2,512 / 2,512 / 6,531", "Agent scores and realized outcomes"],
     ], widths=[0.8, 1.7, 0.6, 1.5, 1.8])
-    r.p("Across the 519 companies the Gold composite has a mean of 4.46 and ranges from 2.09 to 8.55, and annualized "
-        "volatility averages 33.0% (range 14.0% to 114.2%). Industrials, Financials and Information Technology are the "
-        "largest sectors (Figure 6). Figure 7 shows the composite distribution and Figure 8 the spread of each "
-        "dimension; Figure 9 shows the class balance of the DATA 298A split.")
-    r.figure("team_figs/sectors.png", "Companies per Sector in the Gold Table", width=5.6)
-    r.figure("team_figs/composite.png", "Distribution of the Gold Composite Risk Score", width=5.2)
-    r.figure("team_figs/dimensions.png", "Spread of the Four Gold Dimension Scores", width=5.2)
+    r.p("In the Gold table as of 30 November 2026, the composite score of the 519 companies has a mean of 3.75 and "
+        "ranges from 2.44 to 6.59 (216 Low, 299 Moderate, 4 High), and annualized volatility averages 34.1% (range "
+        "14.3% to 115.8%). Technology, Industrials and Financial Services are the largest sectors (Figure 6). Figure 7 "
+        "shows the composite distribution and Figure 8 the spread of each dimension. The Gold macro dimension is a "
+        "single market-wide value (5.85) on this date, which is why company-level macro differences come from the "
+        "sector-level Macro agent rather than from Gold. Figure 9 shows the class balance of the DATA 298A split.")
+    r.figure("team_figs/sectors.png", "Companies per Sector in the Gold Table (As of 2026-11-30)", width=5.6)
+    r.figure("team_figs/composite.png", "Distribution of the Gold Composite Risk Score (As of 2026-11-30)", width=5.2)
+    r.figure("team_figs/dimensions.png", "Spread of the Four Gold Dimension Scores (As of 2026-11-30)", width=5.2)
     r.figure("team_figs/class_balance.png", "Class Balance Across the DATA 298A Stratified Splits", width=5.2)
     r.p("**Freshness after the refresh.** Before December the agents read data of different ages: prices to 30 "
         "October (some only to March 2026), the macro forecast from 30 September, news to 30 November, and SEC reports "
@@ -204,12 +206,13 @@ def chapter3(r):
     r.h2("3.7 Data Analytics Results")
     r.p("Exploratory analysis on the first 123-company run shaped several design decisions. The return correlation "
         "matrix (Figure 10) shows strong within-sector correlation, which supports sector-level macro forecasting. The "
-        "AAPL macro overlay (Figure 11) and the FRED time series (Figure 12) show that rate and inflation regimes shift "
+        "AAPL macro overlay (Figure 11, redrawn through 30 November 2026) and the FRED training-period series "
+        "(Figure 12, 2018 to 2024) show that rate and inflation regimes shift "
         "over years rather than days, which is why the macro agent forecasts a 60-day horizon and why a time-based "
         "split is required.")
     r.figure("team_figs/correlation.png", "Daily Return Correlation Matrix (123-Company Run)", width=5.4)
-    r.figure("team_figs/aapl_macro.png", "AAPL Price Against Interest Rates and CPI", width=5.8)
-    r.figure("team_figs/fred.png", "FRED Macroeconomic Indicators Used by the Macro Agent", width=5.8)
+    r.figure("team_figs/aapl_macro.png", "AAPL Price Against Interest Rates and CPI (March 2025 to 30 November 2026)", width=5.8)
+    r.figure("team_figs/fred.png", "FRED Macroeconomic Indicators in the Macro Training Period (2018 to 2024)", width=5.8)
     r.p("Analytics on the point-in-time data in DATA 298B added three findings that drove modeling decisions. First, "
         "volatility is persistent: the past 60-day volatility percentile alone ranks the 75 test companies' next 60 "
         "days with Spearman ρ = 0.900, a very strong baseline that any market model has to beat. Second, financial "
