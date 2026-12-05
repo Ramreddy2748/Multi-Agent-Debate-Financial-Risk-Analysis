@@ -51,6 +51,26 @@ def test_agent_labels_follow_30_40_30_and_keep_model_label():
     assert low["risk_label"] == "LOW"
 
 
+def test_relabel_updates_evidence_that_quotes_the_old_label():
+    ref = critic_rule.config()["agent_reference"]["macro"]["scores"]
+    macro = {"agent": "Macro-Economic Agent", "risk_score": ref[-1], "risk_label": "MODERATE",
+             "claim_type": "MACRO_V2_LORA_FORECAST",
+             "evidence": ["Forecast as-of date is 2026-11-30.",
+                          f"Model predicted macro risk label MODERATE with score {ref[-1]:.2f}/10."]}
+    out = critic_rule.relabel_agent_output(macro)
+    assert out["risk_label"] == "HIGH"
+    assert out["evidence"][0] == "Forecast as-of date is 2026-11-30."
+    assert out["evidence"][1].startswith("Model predicted macro risk label HIGH (rank among training companies")
+    assert "the model's own label was MODERATE" in out["evidence"][1]
+
+
+def test_news_mojibake_is_repaired():
+    from agents.sentiment.finbert import fix_mojibake
+
+    assert fix_mojibake("Appaloosa\xe2\x80\x99s Q3 \xe2\x80\x94 Brand\xc2\xae") == "Appaloosa’s Q3 — Brand®"
+    assert fix_mojibake("Nestlé, Café") == "Nestlé, Café"  # correct text is left alone
+
+
 def test_fallbacks_and_market_are_not_relabelled():
     fallback = {"agent": "Sentiment Agent", "risk_score": 9.0, "risk_label": "HIGH", "claim_type": "VADER_BASELINE_FALLBACK"}
     assert critic_rule.relabel_agent_output(dict(fallback))["risk_label"] == "HIGH"

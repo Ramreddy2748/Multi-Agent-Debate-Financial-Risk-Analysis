@@ -168,8 +168,25 @@ def _cached(path: Path, build):
     return hit[1]
 
 
+_MOJIBAKE = re.compile(r"[\xc2-\xf4][\x80-\xbf]+")
+
+
+def fix_mojibake(text: str) -> str:
+    """Undo UTF-8 text that was decoded as Latin-1 upstream ("Appaloosaâ\\x80\\x99s" -> "Appaloosa’s")."""
+    def repair(match: re.Match) -> str:
+        try:
+            return match.group(0).encode("latin-1").decode("utf-8")
+        except UnicodeError:
+            return match.group(0)
+    return _MOJIBAKE.sub(repair, text) if text else text
+
+
 def _build_news_index(rows: list[dict[str, str]]) -> dict[str, Any]:
     kept = [row for row in rows if row.get("title")]
+    for row in kept:
+        for field in ("title", "description"):
+            if row.get(field):
+                row[field] = fix_mojibake(row[field])
     # Newlines inside a headline would let a match span rows; flatten them.
     texts = [f"{row.get('title', '')} {row.get('description', '')}".lower().replace("\n", " ") for row in kept]
     starts, offset = [], 0

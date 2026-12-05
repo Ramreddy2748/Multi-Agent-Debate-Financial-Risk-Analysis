@@ -34,3 +34,22 @@ def test_signals_use_normalized_revenue():
     positive, negative = fb.financial_signals(MDLZ)
     # net margin 726 / 6913 = 10.5%: profitable (raw-dollar revenue made it ~0% before)
     assert "Profit margin indicates positive earnings strength." in positive
+
+
+def test_fundamental_freshness_allows_one_annual_cycle():
+    from datetime import date, timedelta
+
+    from agents.orchestrator.critic_agent import _freshness_review_reasons
+
+    def iso(days):
+        return (date.today() - timedelta(days=days)).isoformat()
+
+    outputs = [
+        {"agent": "Fundamental Agent", "as_of_date": iso(433)},  # last annual report, still current
+        {"agent": "Market + Volatility Agent", "as_of_date": iso(1)},
+    ]
+    assert _freshness_review_reasons(outputs) == []
+    outputs[0]["as_of_date"] = iso(2530)  # a missed filing (Mondelez case)
+    assert any("Fundamental Agent evidence is 2530 days old (limit 456)" in w for w in _freshness_review_reasons(outputs))
+    outputs[1]["as_of_date"] = iso(120)  # other agents keep the 90-day limit
+    assert any("Market + Volatility Agent evidence is 120 days old (limit 90)" in w for w in _freshness_review_reasons(outputs))

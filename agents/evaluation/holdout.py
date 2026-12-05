@@ -33,6 +33,7 @@ import argparse
 import csv
 import hashlib
 import json
+import shutil
 import random
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
@@ -44,6 +45,9 @@ GOLD_PATH = PROJECT_ROOT / "data" / "gold" / "gold_risk_scores_ALL.csv"
 EVAL_DIR = PROJECT_ROOT / "data" / "eval"
 SPLIT_PATH = EVAL_DIR / "holdout_split.csv"
 MANIFEST_PATH = EVAL_DIR / "holdout_manifest.json"
+# Frozen copy of the Gold table the split was drawn from. Gold is rebuilt whenever data is
+# refreshed (e.g. to 2026-11-30); the split must not move with it, so rebuilds use this copy.
+SOURCE_GOLD_PATH = EVAL_DIR / "holdout_source_gold.csv"
 
 SPLITS = ("train", "val", "test")
 DEFAULT_FRACTIONS = {"train": 0.70, "val": 0.15, "test": 0.15}
@@ -74,10 +78,12 @@ def _allocate(n: int, fractions: dict[str, float]) -> dict[str, int]:
 
 
 def build_split(
-    gold_path: Path = GOLD_PATH,
+    gold_path: Path | None = None,
     fractions: dict[str, float] = DEFAULT_FRACTIONS,
     seed: int = DEFAULT_SEED,
 ) -> list[dict[str, str]]:
+    if gold_path is None:
+        gold_path = SOURCE_GOLD_PATH if SOURCE_GOLD_PATH.exists() else GOLD_PATH
     rows = _read_gold(gold_path)
     strata: dict[tuple[str, str], list[dict[str, str]]] = defaultdict(list)
     for row in rows:
@@ -123,6 +129,7 @@ def _fingerprint(rows: Iterable[dict[str, str]]) -> str:
 
 def write_split(rows: list[dict[str, str]], seed: int, fractions: dict[str, float], gold_path: Path) -> None:
     EVAL_DIR.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(gold_path, SOURCE_GOLD_PATH)  # freeze the source next to the split
     with SPLIT_PATH.open("w", encoding="utf-8", newline="") as handle:
         writer = csv.DictWriter(handle, fieldnames=["ticker", "sector", "market_label", "split"])
         writer.writeheader()
@@ -265,7 +272,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="command", required=True)
 
     build = sub.add_parser("build", help="Create data/eval/holdout_split.csv")
-    build.add_argument("--gold", default=str(GOLD_PATH))
+    build.add_argument("--gold", default=None, help="Gold table to draw from (default: the frozen source copy)")
     build.add_argument("--seed", type=int, default=DEFAULT_SEED)
     build.add_argument("--force", action="store_true", help="Overwrite an existing split (invalidates prior results).")
 
@@ -278,7 +285,7 @@ def main() -> None:
 
     args = parser.parse_args()
     if args.command == "build":
-        rows = build_split(Path(args.gold), DEFAULT_FRACTIONS, args.seed)
+        rows = build_split(Path(args.gold) if args.gold else None, DEFAULT_FRACTIONS, args.seed)
         if SPLIT_PATH.exists() and not args.force:
             existing = load_split()
             same = existing == {row["ticker"]: row["split"] for row in rows}
@@ -286,7 +293,7 @@ def main() -> None:
             if not same:
                 print("Keeping the existing split. Use --force only if you accept invalidating earlier results.")
             return
-        write_split(rows, args.seed, DEFAULT_FRACTIONS, Path(args.gold))
+        write_split(rows, args.seed, DEFAULT_FRACTIONS, Path(args.gold) if args.gold else GOLD_PATH)
         print(MANIFEST_PATH.read_text(encoding="utf-8"))
     elif args.command == "export":
         print(json.dumps(export_jsonl(Path(args.jsonl), args.name), indent=2))

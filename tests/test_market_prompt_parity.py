@@ -11,6 +11,9 @@ from agents.orchestrator import critic_agent
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_JSONL = ROOT / "data" / "eval" / "market_forward" / "test.jsonl"
+# Price files the dataset was built from. Silver is refreshed over time (e.g. to 2026-11-30, which
+# also re-adjusts past closes for dividends), so parity of the prompt CODE is checked on this copy.
+SNAPSHOT = ROOT / "data" / "eval" / "market_forward" / "silver_snapshot"
 
 
 def _rows():
@@ -22,7 +25,8 @@ def _rows():
 def test_dataset_prompt_equals_shared_builder():
     for row in _rows():
         meta = row["meta"]
-        rebuilt = prompt_for(meta["ticker"], as_of=meta["as_of_date"])
+        kwargs = {"silver_dir": SNAPSHOT} if SNAPSHOT.exists() else {}
+        rebuilt = prompt_for(meta["ticker"], as_of=meta["as_of_date"], **kwargs)
         assert rebuilt["messages"] == row["messages"][:2]
 
 

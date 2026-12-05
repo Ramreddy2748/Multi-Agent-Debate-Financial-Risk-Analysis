@@ -155,10 +155,18 @@ def relabel_agent_output(output: dict[str, Any]) -> dict[str, Any]:
     output["label_rule"] = "30/40/30 rank among training companies (Fama & French 1993)"
     if key == "fundamental":
         output["fundamental_risk_label"] = label
-    if old and old != label and output.get("overall_assessment"):
+    if old and old != label:
         import re
 
-        output["overall_assessment"] = re.sub(rf"\b{old}\b", label, str(output["overall_assessment"]), count=1)
+        if output.get("overall_assessment"):
+            output["overall_assessment"] = re.sub(rf"\b{old}\b", label, str(output["overall_assessment"]), count=1)
+        # Evidence lines that quote the agent's own label would contradict the badge.
+        pattern = re.compile(rf"\blabel {old}\b")
+        output["evidence"] = [
+            pattern.sub(f"label {label} (rank among training companies at the {pct:.0%} percentile; "
+                        f"the model's own label was {old})", line, count=1) if isinstance(line, str) else line
+            for line in output.get("evidence") or []
+        ]
     return output
 
 

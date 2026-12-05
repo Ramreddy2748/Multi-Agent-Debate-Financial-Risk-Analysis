@@ -291,8 +291,9 @@ def predict_fundamental_finbert(row: dict[str, Any], model_dir: str | Path | Non
                     f"HIGH {prob_by_label.get('HIGH', 0):.0%}.",
                     "Input: size, profitability, cash, debt and liabilities ratios from the latest SEC annual report "
                     "(units normalized to USD millions).",
+                    # 15 months = one annual cycle + filing delay (same limit as the critic's freshness check)
                     *([f"Latest SEC report is {age} years old, so these numbers may be out of date."]
-                      if age is not None and age > 1.5 else []),
+                      if age is not None and age > 1.25 else []),
                 ],
                 "overall_assessment": (
                     f"{company} ({ticker}) is classified as {label} fundamental risk by FinBERT trained on realized risk."

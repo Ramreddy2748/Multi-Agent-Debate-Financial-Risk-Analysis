@@ -59,6 +59,7 @@ MARKET_LORA_MAX_NEW_TOKENS = int(os.getenv("MARKET_LORA_MAX_NEW_TOKENS", "48"))
 MARKET_LORA_REMOTE_URL = os.getenv("MARKET_LORA_REMOTE_URL", "").strip()
 MARKET_LORA_REMOTE_TIMEOUT = int(os.getenv("MARKET_LORA_REMOTE_TIMEOUT", "600"))
 FUNDAMENTAL_FINBERT_ENABLED = os.getenv("FUNDAMENTAL_FINBERT_ENABLED", "0").lower() in {"1", "true", "yes"}
+FUNDAMENTAL_MAX_AGE_DAYS = 456  # 15 months: annual report cycle + filing delay
 FUNDAMENTAL_FINBERT_MODEL_DIR = Path(os.getenv("FUNDAMENTAL_FINBERT_MODEL_DIR", PROJECT_ROOT / "models" / "fundamental_agent_finbert"))
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -1000,12 +1001,17 @@ def _quality_review_reasons(agent_outputs: list[dict[str, Any]]) -> list[str]:
 
 def _freshness_review_reasons(agent_outputs: list[dict[str, Any]]) -> list[str]:
     """Flag specialist evidence that is missing, stale, or badly misaligned."""
-    dated: list[tuple[str, date]] = []
+    dated: list[tuple[str, date, int]] = []
     warnings: list[str] = []
     today = date.today()
-    max_lag_days = int(os.getenv("MAX_EVIDENCE_AGE_DAYS", "90"))
+    default_limit = int(os.getenv("MAX_EVIDENCE_AGE_DAYS", "90"))
+    # Fundamental's as-of date is the annual report's period end. Reports come out once a
+    # year, about two months after that date, so the latest available one can be up to
+    # ~15 months old; only older than that means a missed filing.
+    limits = {"Fundamental Agent": int(os.getenv("MAX_FUNDAMENTAL_AGE_DAYS", str(FUNDAMENTAL_MAX_AGE_DAYS)))}
     for output in agent_outputs:
         agent = str(output.get("agent", "Agent"))
+        max_lag_days = limits.get(agent, default_limit)
         raw_date = output.get("as_of_date")
         if not raw_date:
             if agent in {"Fundamental Agent", "Market + Volatility Agent", "Macro-Economic Agent"}:
@@ -1016,7 +1022,7 @@ def _freshness_review_reasons(agent_outputs: list[dict[str, Any]]) -> list[str]:
         except ValueError:
             warnings.append(f"{agent} has an invalid as-of date: {raw_date}")
             continue
-        dated.append((agent, parsed))
+        dated.append((agent, parsed, max_lag_days))
         age = (today - parsed).days
         if age > max_lag_days:
             warnings.append(f"{agent} evidence is {age} days old (limit {max_lag_days})")
@@ -1024,8 +1030,8 @@ def _freshness_review_reasons(agent_outputs: list[dict[str, Any]]) -> list[str]:
             warnings.append(f"{agent} as-of date {parsed.isoformat()} is in the future")
 
     if dated:
-        latest = max(parsed for _, parsed in dated)
-        for agent, parsed in dated:
+        latest = max(parsed for _, parsed, _ in dated)
+        for agent, parsed, max_lag_days in dated:
             lag = (latest - parsed).days
             if lag > max_lag_days:
                 warnings.append(f"{agent} is {lag} days older than the newest specialist evidence")
