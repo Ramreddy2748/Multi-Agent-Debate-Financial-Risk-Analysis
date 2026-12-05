@@ -376,7 +376,8 @@ def _headline_candidates(row: dict[str, str], ticker: str, company: str) -> list
     if not title_about:
         return [_focus_on_target(row, ticker, company)]
     join = lambda items: " ".join(p if p[-1] in ".!?" else p + "." for p in items)
-    candidates = [(join(title_about), len(title_about) < len(title) or bool(desc))]
+    # "focused": True = only the sentences about the company; "headline" = the headline alone.
+    candidates = [(join(title_about), True if len(title_about) < len(title) else "headline" if desc else False)]
     desc_about = [p for p in desc if _mentions_target(p, ticker, company)]
     if desc_about:
         candidates.append((join(desc_about), True))
@@ -452,7 +453,9 @@ def _headline_summary(scored: list[dict[str, Any]], target_label: str, limit: in
     lines = []
     for item in matches[:limit]:
         line = f"{item.get('label')} headline ({item.get('source') or 'unknown'}): {item.get('title')}"
-        if item.get("focused"):
+        if item.get("focused") == "headline":
+            line += " (rated the headline only)"
+        elif item.get("focused"):
             line += f' (rated only the part about this company: "{item.get("scored_text")}")'
         lines.append(line)
     return lines

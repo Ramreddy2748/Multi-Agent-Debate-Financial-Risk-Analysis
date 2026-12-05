@@ -616,10 +616,10 @@ def run_market_sentiment_agent(ticker: str, company_name: Optional[str] = None) 
     # the shared builder, not the snapshot-based features computed above.
     lora_wanted = MARKET_LORA_ENABLED or bool(MARKET_LORA_REMOTE_URL)
     lora_prompt = prompt_for(ticker, silver_dir=SILVER_DIR) if lora_wanted else None
-    # Show the beta the model was given (computed from returns), not the 1.0 placeholder
-    # used when Yahoo reports no beta (SNDK, CTVA, Q, ...).
+    # Yahoo's beta when it exists; otherwise the beta the model was given (computed from
+    # returns) instead of the 1.0 placeholder (SNDK, CTVA, FDXF, FISV, HONA, Q).
     prompt_beta = _safe_float(((lora_prompt or {}).get("features") or {}).get("beta"))
-    if prompt_beta is not None:
+    if _safe_float(price_row.get("beta")) is None and prompt_beta is not None:
         beta = prompt_beta
         lora_features["beta"] = beta
     lora_result = _run_market_lora({**lora_prompt, "ticker": ticker}) if lora_prompt else None
