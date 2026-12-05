@@ -20,7 +20,7 @@ OUT = HERE.parent / "Team3_Final_Report_Updated.docx"
 
 def main() -> None:
     r = Report()
-    fig_anchor, tab_anchor = part1.front(r)
+    toc_anchor, fig_anchor, tab_anchor = part1.front(r)
     part1.chapter1(r)
     part1.chapter2(r)
     part2.chapter3(r)
@@ -32,6 +32,7 @@ def main() -> None:
     part4.appendix_a(r)
     part4.appendix_b(r)
     part4.appendix_c(r)
+    r.fill_toc(toc_anchor)
     r.fill_caption_list(fig_anchor, "Figure")
     r.fill_caption_list(tab_anchor, "Table")
     r.save(OUT)

@@ -136,13 +136,22 @@ class Report:
             if size:
                 r.font.size = Pt(size)
 
+    def _toc_heading(self, text: str, level: int):
+        h = self.doc.add_heading(text, level=level)
+        if not hasattr(self, "headings"):
+            self.headings = []
+        n = len(self.headings) + 1
+        self._bookmark(h, f"_TocH{n}", 3000 + n)
+        self.headings.append((n, level, text))
+        return h
+
     def h1(self, text: str, new_page: bool = True):
         if new_page:
             self.page_break()
-        return self.doc.add_heading(text, level=1)
+        return self._toc_heading(text, 1)
 
     def h2(self, text: str):
-        return self.doc.add_heading(text, level=2)
+        return self._toc_heading(text, 2)
 
     def h3(self, text: str):
         return self.doc.add_heading(text, level=3)
@@ -301,11 +310,31 @@ class Report:
         return n
 
     # ------------------------------------------------------------ contents
-    def toc(self) -> None:
-        para = self.doc.add_paragraph()
-        para.paragraph_format.line_spacing = 1.5
-        self._field(para, 'TOC \\o "1-3" \\h \\z \\u',
-                    "Right-click here and choose Update Field (or press F9) to build the table of contents.")
+    def toc(self):
+        """Return an anchor; fill_toc() writes chapter/section lines with PAGEREF page numbers."""
+        return self.doc.add_paragraph()
+
+    @staticmethod
+    def _hints() -> dict:
+        import json
+        f = Path(__file__).with_name("page_hints.json")
+        return json.loads(f.read_text()) if f.exists() else {}
+
+    def fill_toc(self, anchor) -> None:
+        from docx.text.paragraph import Paragraph
+        pages = self._hints().get("toc", [])
+        cursor = anchor
+        for n, level, text in getattr(self, "headings", []):
+            new_p = OxmlElement("w:p")
+            cursor._p.addnext(new_p)
+            para = Paragraph(new_p, cursor._parent)
+            para.paragraph_format.line_spacing = 1.5
+            para.paragraph_format.tab_stops.add_tab_stop(Inches(6.5), WD_TAB_ALIGNMENT.RIGHT, WD_TAB_LEADER.DOTS)
+            para.paragraph_format.left_indent = Inches(0.0 if level == 1 else 0.4)
+            run = para.add_run(f"{text}\t")
+            run.bold = level == 1
+            self._field(para, f"PAGEREF _TocH{n} \\h", str(pages[n - 1]) if n <= len(pages) else "–")
+            cursor = para
 
     def caption_list_placeholder(self, kind: str):
         """Return a paragraph after which the list of tables/figures is inserted at the end."""
@@ -316,6 +345,7 @@ class Report:
     def fill_caption_list(self, anchor, kind: str) -> None:
         items = self.tables if kind == "Table" else self.figures
         prefix = "_Tab" if kind == "Table" else "_Fig"
+        pages = self._hints().get(kind, {})
         cursor = anchor
         for n, title in items:
             new_p = OxmlElement("w:p")
@@ -327,7 +357,7 @@ class Report:
             para.paragraph_format.left_indent = Inches(0.9)
             para.paragraph_format.first_line_indent = Inches(-0.9)
             para.add_run(f"{kind} {n}\t" if False else f"{kind} {n}  {title}\t")
-            self._field(para, f"PAGEREF {prefix}{n} \\h", "–")
+            self._field(para, f"PAGEREF {prefix}{n} \\h", str(pages.get(str(n), "–")))
             cursor = para
 
     def save(self, out: Path) -> None:

@@ -79,14 +79,14 @@ def front(r):
 
     r.page_break()
     r.center("TABLE OF CONTENTS", bold=True)
-    r.toc()
+    toc_anchor = r.toc()
     r.page_break()
     r.center("LIST OF FIGURES", bold=True)
     fig_anchor = r.caption_list_placeholder("Figure")
     r.page_break()
     r.center("LIST OF TABLES", bold=True)
     tab_anchor = r.caption_list_placeholder("Table")
-    return fig_anchor, tab_anchor
+    return toc_anchor, fig_anchor, tab_anchor
 
 
 def chapter1(r):
