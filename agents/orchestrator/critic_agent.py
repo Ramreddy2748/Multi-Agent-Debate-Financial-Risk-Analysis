@@ -65,6 +65,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from agents.fundamental.finbert import predict_fundamental_finbert
 from agents.market.prompt import FEATURE_SCHEMA as MARKET_LORA_FEATURE_SCHEMA
 from agents.market import live_scoring as market_live
+from agents.market import labels as ff_labels
+from agents.orchestrator import critic_rule
 from agents.market.prompt import build_messages, prompt_for
 from agents.market.remote_client import call_remote, remote_kind
 from agents.orchestrator.policy_evidence import build_policy_evidence_trail
@@ -457,7 +459,7 @@ def run_fundamental_agent(ticker: str, company_name: Optional[str] = None, as_of
         "company": company_name or row.get("company") or ticker,
     }
     if FUNDAMENTAL_FINBERT_ENABLED:
-        finbert_output = predict_fundamental_finbert(model_row, FUNDAMENTAL_FINBERT_MODEL_DIR)
+        finbert_output = predict_fundamental_finbert(model_row, FUNDAMENTAL_FINBERT_MODEL_DIR, as_of=as_of)
         if finbert_output is not None:
             finbert_output["as_of_date"] = row.get("end_date") or row.get("filed")
             return finbert_output
@@ -855,15 +857,14 @@ def _local_macro_agent(
     }
 
 
-def _weighted_critic(agent_outputs: list[dict[str, Any]], query: str = "") -> dict[str, Any]:
-    weights = {
-        "Fundamental Agent": 0.35,
-        "Market + Volatility Agent": 0.25,
-        "Sentiment Agent": 0.15,
-        "Macro-Economic Agent": 0.25,
-    }
+# Weights for combining the four specialist scores: Bates-Granger inverse-MSE
+# weights fitted on training companies, labels by Fama-French 30/40/30
+# (agents/orchestrator/critic_rule.py, docs section 27.14). The weighted critic uses
+# them, and the LLM critic prompt states them so Claude does not invent its own.
+CRITIC_WEIGHTS = critic_rule.weights_by_name()
 
-    weighted_sum = 0.0
+
+def _weighted_critic(agent_outputs: list[dict[str, Any]], query: str = "") -> dict[str, Any]:
     total_weight = 0.0
     available_agents: list[str] = []
     excluded_agents: list[str] = []
@@ -873,13 +874,12 @@ def _weighted_critic(agent_outputs: list[dict[str, Any]], query: str = "") -> di
         if score is None:
             excluded_agents.append(agent or "Unknown Agent")
             continue
-        weight = weights.get(agent, 1.0 / len(agent_outputs))
-        weighted_sum += score * weight
-        total_weight += weight
+        total_weight += critic_rule.weights().get(critic_rule.NAME_TO_KEY.get(agent, ""), 0.0)
         available_agents.append(agent or "Unknown Agent")
 
-    final_score = _clamp_score(weighted_sum / total_weight) if total_weight else None
-    final_label = _label_from_score(final_score) if final_score is not None else "INSUFFICIENT_EVIDENCE"
+    combined = critic_rule.predict(critic_rule.by_name(agent_outputs))
+    final_score = combined["score"] if combined else None
+    final_label = combined["label"] if combined else "INSUFFICIENT_EVIDENCE"
     labels = [
         o.get("risk_label") for o in agent_outputs
         if o.get("risk_label") and _safe_float(o.get("risk_score") or o.get("macro_risk_score")) is not None
@@ -945,6 +945,13 @@ def _weighted_critic(agent_outputs: list[dict[str, Any]], query: str = "") -> di
         "query": query,
         "final_risk_score": final_score,
         "final_risk_label": final_label,
+        "weighted_average": combined["weighted_average"] if combined else None,
+        "risk_percentile": combined["percentile"] if combined else None,
+        "combination_rule": {
+            "method": critic_rule.config().get("method"),
+            "weights": CRITIC_WEIGHTS,
+            "label_rule": critic_rule.label_rule_text(),
+        },
         "confidence": (0.72 if not disagreement else 0.60) if total_weight else 0.0,
         "disagreement_detected": disagreement,
         "requires_human_review": bool(excluded_agents),
@@ -1045,9 +1052,33 @@ def _enforce_review_guardrails(final: dict[str, Any], agent_outputs: list[dict[s
 
 
 def _critic_prompt(agent_outputs: list[dict[str, Any]], query: str) -> dict[str, Any]:
+    # The same weighted score the rule critic would give, so the LLM starts from the
+    # project's numbers instead of making up weights (JevEval finding, PR #15).
+    reference = _weighted_critic(agent_outputs, query)
     return {
         "query": query,
         "agent_outputs": agent_outputs,
+        "scoring_rules": {
+            "agent_weights": CRITIC_WEIGHTS,
+            "weights_method": "Bates-Granger (1969): weight proportional to 1 / error on training companies",
+            "missing_agents": (
+                "If an agent has no risk_score, leave it out and divide by the sum of the "
+                "remaining weights."
+            ),
+            "weighted_average_formula": "sum(weight * risk_score) / sum(weights of agents with a score)",
+            "score_formula": "final_risk_score = 1 + 9 * percentile of the weighted average among training companies",
+            "label_thresholds": "Fama-French 30/40/30: LOW if final_risk_score <= 3.7, MODERATE if <= 7.3, otherwise HIGH",
+            "reference_weighted_average": reference.get("weighted_average"),
+            "reference_weighted_score": reference.get("final_risk_score"),
+            "reference_weighted_label": reference.get("final_risk_label"),
+            "instructions": (
+                "Use exactly these weights and thresholds. Do not invent other weights. "
+                "Start from reference_weighted_score. If the evidence justifies moving away "
+                "from it, change it by at most 1.0 point and explain why in final_decision, "
+                "citing the agent outputs. Only state numbers that appear in agent_outputs "
+                "or in these scoring_rules."
+            ),
+        },
         "required_output": {
             "agent": "LLM-Based Critic Agent",
             "final_risk_score": "number 1-10",
@@ -1061,6 +1092,33 @@ def _critic_prompt(agent_outputs: list[dict[str, Any]], query: str) -> dict[str,
             "final_decision": "clear final answer",
         },
     }
+
+
+LLM_MAX_SHIFT = 1.0  # points the LLM critic may move away from the weighted rule
+
+
+def _anchor_llm_score(llm: dict[str, Any], rule: dict[str, Any]) -> dict[str, Any]:
+    """Keep the LLM critic within LLM_MAX_SHIFT of the weighted rule and label it 30/40/30.
+
+    The prompt asks for this; enforcing it in code means a model that ignores the
+    prompt still cannot invent its own weights or cut-offs (JevEval finding, PR #15).
+    """
+    score = _safe_float(llm.get("final_risk_score"))
+    anchor = _safe_float(rule.get("final_risk_score"))
+    if score is None or anchor is None:
+        return llm
+    bounded = round(min(anchor + LLM_MAX_SHIFT, max(anchor - LLM_MAX_SHIFT, score)), 2)
+    if bounded != round(score, 2):
+        llm["llm_score_before_anchor"] = score
+    llm["final_risk_score"] = bounded
+    llm["final_risk_label"] = ff_labels.label_from_score(bounded)
+    llm["rule_reference"] = {
+        "final_risk_score": anchor,
+        "final_risk_label": rule.get("final_risk_label"),
+        "weighted_average": rule.get("weighted_average"),
+        "combination_rule": rule.get("combination_rule"),
+    }
+    return llm
 
 
 def _extract_json_response(text: str) -> dict[str, Any] | None:
@@ -1396,7 +1454,9 @@ def run_specialist_agents(
             executor.submit(_run_one_specialist, name, runner, mode, confidence_threshold)
             for name, runner in runners
         ]
-        return [future.result() for future in futures]
+        # Fundamental / Sentiment / Macro labels: 30/40/30 rank among training companies
+        # (docs section 27.15). Scores are unchanged.
+        return [critic_rule.relabel_agent_output(future.result()) for future in futures]
 
 
 def run_critic_agent(
@@ -1428,7 +1488,7 @@ def run_critic_agent(
 
     llm_result = _llm_critic(outputs, query) if use_llm else None
     if llm_result and llm_result.get("critic_type") != "llm_failed_fallback_needed":
-        final = llm_result
+        final = _anchor_llm_score(llm_result, _weighted_critic(outputs, query=query))
     else:
         final = _weighted_critic(outputs, query=query)
         if llm_result and llm_result.get("error"):

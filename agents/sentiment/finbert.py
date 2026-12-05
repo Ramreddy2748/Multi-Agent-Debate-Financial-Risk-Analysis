@@ -309,7 +309,43 @@ def _load_sentiment_finbert_runtime() -> dict[str, Any] | None:
         return None
 
 
-def _score_headlines_with_finbert(news_rows: list[dict[str, str]]) -> dict[str, Any] | None:
+# Sentence breaks only. Colons and dashes usually join one story ("Chip Stocks Rip Higher:
+# Analyst Says ..."), and a cut-off fragment misleads FinBERT. The 3-character lookbehind
+# keeps abbreviations such as "U.S." together.
+_CLAUSE_SPLIT = re.compile(r"(?<=[A-Za-z0-9)]{3}[.!?])\s+")
+
+
+def _mentions_target(text: str, ticker: str, company: str) -> bool:
+    low = text.lower()
+    if re.search(rf"(?<![a-z0-9]){re.escape(ticker.lower())}(?![a-z0-9])", low):
+        return True
+    return _name_hit(low, company)
+
+
+def _focus_on_target(row: dict[str, str], ticker: str, company: str) -> tuple[str, bool]:
+    """Read the headline first and keep only the parts about this company.
+
+    "Jensen Huang Returns to NVIDIA. Why Apple, Broadcom ... Could Be Under Pressure"
+    is upbeat for NVIDIA but negative for Apple. Scoring the whole line gives Apple a
+    POSITIVE label, so for Apple only the second clause is sent to FinBERT.
+    Returns (text to score, True when the text was narrowed).
+    """
+    parts = [p.strip() for field in (row.get("title", ""), row.get("description", ""))
+             for p in _CLAUSE_SPLIT.split(str(field or "")) if p and p.strip()]
+    if not parts:
+        return "", False
+    about = [p for p in parts if _mentions_target(p, ticker, company)]
+    def join(items: list[str]) -> str:
+        return " ".join(p if p[-1] in ".!?" else p + "." for p in items)
+
+    if about and len(about) < len(parts):
+        return join(about), True
+    return join(parts), False
+
+
+def _score_headlines_with_finbert(
+    news_rows: list[dict[str, str]], ticker: str = "", company: str = ""
+) -> dict[str, Any] | None:
     runtime = _load_sentiment_finbert_runtime()
     if runtime is None:
         return None
@@ -322,13 +358,19 @@ def _score_headlines_with_finbert(news_rows: list[dict[str, str]]) -> dict[str, 
         device = runtime["device"]
         id2label = runtime["id2label"]
         scored = []
-        pairs = [(row, ". ".join(part for part in [row.get("title", ""), row.get("description", "")] if part).strip())
-                 for row in news_rows]
-        pairs = [(row, text) for row, text in pairs if text]
+        pairs = []
+        for row in news_rows:
+            if ticker:
+                text, focused = _focus_on_target(row, ticker, company or ticker)
+            else:
+                text = ". ".join(part for part in [row.get("title", ""), row.get("description", "")] if part).strip()
+                focused = False
+            if text:
+                pairs.append((row, text, focused))
         if not pairs:
             return {"items": [], "model_name": runtime["model_name"]}
         cache = runtime.setdefault("prob_cache", {})
-        todo = list(dict.fromkeys(text for _, text in pairs if text not in cache))
+        todo = list(dict.fromkeys(text for _, text, _ in pairs if text not in cache))
         if todo:
             # One padded batch instead of one forward pass per headline; each
             # headline's probabilities are cached, so repeat requests are free.
@@ -336,7 +378,7 @@ def _score_headlines_with_finbert(news_rows: list[dict[str, str]]) -> dict[str, 
             with MODEL_LOCK, torch.no_grad():
                 batch_probs = torch.softmax(model(**inputs).logits, dim=-1).detach().cpu().tolist()
             cache.update(zip(todo, batch_probs))
-        for row, text in pairs:
+        for row, text, focused in pairs:
             probs = cache[text]
             label_idx = max(range(len(probs)), key=lambda idx: probs[idx])
             label = id2label.get(label_idx, str(label_idx)).lower()
@@ -349,6 +391,8 @@ def _score_headlines_with_finbert(news_rows: list[dict[str, str]]) -> dict[str, 
                 "label": label.upper(),
                 "confidence": round(float(probs[label_idx]), 4),
                 "sentiment_value": sentiment_value,
+                "scored_text": text,
+                "focused": focused,
             })
         return {"items": scored, "model_name": runtime["model_name"]}
     except Exception as exc:
@@ -360,10 +404,13 @@ def _score_headlines_with_finbert(news_rows: list[dict[str, str]]) -> dict[str, 
 def _headline_summary(scored: list[dict[str, Any]], target_label: str, limit: int = 3) -> list[str]:
     matches = [item for item in scored if item.get("label") == target_label]
     matches.sort(key=lambda item: float(item.get("confidence") or 0.0), reverse=True)
-    return [
-        f"{item.get('label')} headline ({item.get('source') or 'unknown'}): {item.get('title')}"
-        for item in matches[:limit]
-    ]
+    lines = []
+    for item in matches[:limit]:
+        line = f"{item.get('label')} headline ({item.get('source') or 'unknown'}): {item.get('title')}"
+        if item.get("focused"):
+            line += f' (rated only the part about this company: "{item.get("scored_text")}")'
+        lines.append(line)
+    return lines
 
 
 def run_sentiment_agent(ticker: str, company_name: Optional[str] = None, as_of: Any = None) -> dict[str, Any]:
@@ -402,7 +449,8 @@ def run_sentiment_agent(ticker: str, company_name: Optional[str] = None, as_of: 
             "overall_assessment": "Sentiment risk is unavailable because no ticker-specific headlines were found; it is excluded from the final score.",
         }
 
-    finbert = _score_headlines_with_finbert(news_rows) if news_rows else None
+    target_name = company_name or _company_name_for_ticker(ticker)
+    finbert = _score_headlines_with_finbert(news_rows, ticker, target_name) if news_rows else None
     scored = finbert.get("items", []) if finbert else []
 
     if scored:

@@ -1,0 +1,60 @@
+"""Current critic rule: Bates-Granger weights + Fama-French 30/40/30 labels."""
+
+from agents.market import labels
+from agents.orchestrator import critic_agent as c
+from agents.orchestrator import critic_rule
+
+
+def test_weights_are_fitted_and_sum_to_one():
+    cfg = critic_rule.config()
+    assert cfg["method"] == "bates_granger_inverse_mse"
+    w = cfg["weights"]
+    assert abs(sum(w.values()) - 1.0) < 1e-6
+    # Bates-Granger: the agent with the smallest training error gets the largest weight.
+    mse = cfg["mse_vs_realized_percentile"]
+    assert max(w, key=w.get) == min(mse, key=mse.get)
+
+
+def test_score_is_percentile_and_label_is_30_40_30():
+    ref = critic_rule.config()["reference"]
+    for avg in (ref[0], ref[len(ref) // 2], ref[-1]):
+        score, label, pct = critic_rule.score_and_label(avg)
+        assert score == round(1 + 9 * pct, 2)
+        assert label == labels.label_from_percentile(pct)
+        assert label == labels.label_from_score(score)
+
+
+def test_llm_score_is_anchored_to_rule_and_relabelled():
+    rule = {"final_risk_score": 5.0, "final_risk_label": "MODERATE", "weighted_average": 5.1}
+    out = c._anchor_llm_score({"final_risk_score": 9.0, "final_risk_label": "HIGH"}, dict(rule))
+    assert out["final_risk_score"] == 6.0
+    assert out["final_risk_label"] == "MODERATE"
+    assert out["llm_score_before_anchor"] == 9.0
+
+
+def test_prompt_states_the_rule():
+    outputs = [{"agent": n, "risk_score": 5.0, "risk_label": "MODERATE"} for n in critic_rule.AGENT_NAMES.values()]
+    rules = c._critic_prompt(outputs, "q")["scoring_rules"]
+    assert rules["agent_weights"] == critic_rule.weights_by_name()
+    assert "30/40/30" in rules["label_thresholds"]
+
+
+def test_agent_labels_follow_30_40_30_and_keep_model_label():
+    ref = critic_rule.config()["agent_reference"]["sentiment"]["scores"]
+    high = {"agent": "Sentiment Agent", "risk_score": ref[-1], "risk_label": "MODERATE",
+            "claim_type": "FINBERT_SENTIMENT_INFERENCE", "overall_assessment": "News sentiment risk is MODERATE."}
+    out = critic_rule.relabel_agent_output(dict(high))
+    assert out["risk_label"] == "HIGH"
+    assert out["model_label"] == "MODERATE"
+    assert out["overall_assessment"] == "News sentiment risk is HIGH."
+    low = critic_rule.relabel_agent_output({**high, "risk_score": ref[0]})
+    assert low["risk_label"] == "LOW"
+
+
+def test_fallbacks_and_market_are_not_relabelled():
+    fallback = {"agent": "Sentiment Agent", "risk_score": 9.0, "risk_label": "HIGH", "claim_type": "VADER_BASELINE_FALLBACK"}
+    assert critic_rule.relabel_agent_output(dict(fallback))["risk_label"] == "HIGH"
+    market = {"agent": "Market + Volatility Agent", "risk_score": 9.0, "risk_label": "HIGH", "claim_type": "LORA_MODEL_INFERENCE"}
+    assert "model_label" not in critic_rule.relabel_agent_output(dict(market))
+    abstain = {"agent": "Sentiment Agent", "risk_score": None, "risk_label": "UNAVAILABLE", "claim_type": "FINBERT_SENTIMENT_INFERENCE"}
+    assert critic_rule.relabel_agent_output(dict(abstain))["risk_label"] == "UNAVAILABLE"

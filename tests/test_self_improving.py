@@ -86,7 +86,7 @@ class SelfImprovingTests(unittest.TestCase):
         policy = pol.learn(self.ledger)
         outputs = [
             {"agent": "Fundamental Agent", "risk_score": 5.1},
-            {"agent": "Market + Volatility Agent", "risk_score": 9.2},
+            {"agent": "Market + Volatility Agent", "risk_score": 9.2, "claim_type": "MARKET_VOLATILITY_PERCENTILE"},
             {"agent": "Sentiment Agent", "risk_score": None, "risk_label": "UNAVAILABLE"},
             {"agent": "Macro-Economic Agent", "macro_risk_score": 7.0},
         ]
@@ -150,6 +150,36 @@ class LedgerOutcomeTests(unittest.TestCase):
         ranks = led._rank_pct({"a": 1.0, "b": 1.0, "c": 3.0})
         self.assertEqual(ranks["a"], ranks["b"])
         self.assertGreater(ranks["c"], ranks["a"])
+
+
+class MarketPolicyInputTests(unittest.TestCase):
+    """The policy must read the market signal it was learned on, not the LoRA score."""
+
+    def test_lora_output_uses_baseline_percentile(self):
+        lora = {"agent": "Market + Volatility Agent", "risk_score": 3.93, "claim_type": "LORA_MODEL_INFERENCE",
+                "metrics": {"baseline_percentile": 0.1437, "model_percentile": 0.5067}}
+        score, source = pol.market_policy_score(lora)
+        self.assertEqual(source, "volatility_percentile")
+        self.assertAlmostEqual(score, 1 + 9 * 0.1437, places=2)
+        self.assertAlmostEqual(pol.scores_from_outputs([lora])["market"], score)
+
+    def test_rule_output_is_used_as_is(self):
+        rule = {"agent": "Market + Volatility Agent", "risk_score": 2.29, "claim_type": "MARKET_VOLATILITY_PERCENTILE"}
+        self.assertEqual(pol.market_policy_score(rule), (2.29, "volatility_percentile"))
+
+    def test_mistral_policy_reads_card_score(self):
+        lora = {"agent": "Market + Volatility Agent", "risk_score": 3.93, "claim_type": "LORA_MODEL_INFERENCE",
+                "metrics": {"baseline_percentile": 0.1437}}
+        self.assertEqual(pol.market_policy_score(lora, "mistral_card"), (3.93, "mistral_card"))
+        rule = {"agent": "Market + Volatility Agent", "risk_score": 2.29, "claim_type": "MARKET_VOLATILITY_PERCENTILE"}
+        self.assertEqual(pol.market_policy_score(rule, "mistral_card"), (2.29, "volatility_percentile_fallback"))
+        self.assertEqual(pol.market_input_of({"market_input": "mistral_card"}), "mistral_card")
+        self.assertEqual(pol.market_input_of({}), "volatility_percentile")
+
+    def test_no_percentile_leaves_market_out(self):
+        legacy = {"agent": "Market + Volatility Agent", "risk_score": 6.4, "claim_type": "MARKET_RULE_BASED", "metrics": {}}
+        self.assertEqual(pol.market_policy_score(legacy), (None, "unavailable"))
+        self.assertIsNone(pol.scores_from_outputs([legacy])["market"])
 
 
 if __name__ == "__main__":

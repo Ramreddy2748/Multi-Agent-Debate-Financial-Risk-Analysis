@@ -1,7 +1,9 @@
 """Self-improving critic policy: learn from outcomes, gate, human approval.
 
-Current critic ("baseline"): fixed weights 35/25/15/25 on raw agent scores and
-labels at 3.5 / 6.0 (agents/orchestrator/critic_agent.py::_weighted_critic).
+Current critic ("baseline"): Bates-Granger inverse-MSE weights on raw agent
+scores, score = 1 + 9 x percentile, labels 30/40/30 (agents/orchestrator/critic_rule.py).
+Until 2026-12-04 it used hand weights 35/25/15/25 and labels at 3.5 / 6.0; the
+v1 and v2 reports were measured against that older rule.
 
 Learned policy, fitted on TRAIN companies of the canonical holdout only:
 
@@ -59,8 +61,13 @@ ACTIVE_PATH = POLICY_DIR / "active.json"
 HISTORY_DIR = POLICY_DIR / "history"
 REPORT_PATH = POLICY_DIR / "candidate_report.md"
 
+# Ridge prior for learning: the original hand weights, kept unchanged so v1 and v2
+# stay reproducible. The current critic itself now uses Bates-Granger weights
+# (baseline_predict / agents/orchestrator/critic_rule.py).
 BASELINE_WEIGHTS = {"fundamental": 0.35, "market": 0.25, "sentiment": 0.15, "macro": 0.25}
 AGENT_KEY = {name: key for key, name in AGENTS.items()}
+# Older saved reports used this name for the market agent.
+AGENT_KEY["Market + Volatility + News Sentiment Agent"] = "market"
 RIDGE_GRID = (0.0, 0.003, 0.03, 0.3)
 REVIEW_BINS = 20          # equal-width bins of the prediction quantile
 REVIEW_FLAG_BINS = 4      # lowest-hit-rate bins flagged (~20% of training cases)
@@ -81,7 +88,16 @@ def _num(value: Any) -> float | None:
 
 
 def _baseline_label(score: float) -> str:
-    return "LOW" if score <= 3.5 else "MODERATE" if score <= 6.0 else "HIGH"
+    """Label of the current critic's score (1 + 9 x percentile): 30/40/30 = 3.7 / 7.3."""
+    from agents.market.labels import label_from_score
+
+    return label_from_score(score)
+
+
+def _current_weights() -> dict[str, float]:
+    from agents.orchestrator import critic_rule
+
+    return critic_rule.weights()
 
 
 def _bin_of(quantile: float, bins: int) -> int:
@@ -97,10 +113,12 @@ def _interp(x: float, xs: list[float], ys: list[float]) -> float:
 # ── policy application (used by the app) ───────────────────────────────────
 
 def baseline_predict(scores: dict[str, float | None]) -> float | None:
-    total = sum(BASELINE_WEIGHTS[k] for k, v in scores.items() if v is not None)
-    if not total:
-        return None
-    return sum(BASELINE_WEIGHTS[k] * v for k, v in scores.items() if v is not None) / total
+    """The current critic's score: Bates-Granger weights, then 1 + 9 x percentile
+    (agents/orchestrator/critic_rule.py). Same numbers the app shows as the old rule."""
+    from agents.orchestrator import critic_rule
+
+    pred = critic_rule.predict(scores)
+    return pred["score"] if pred else None
 
 
 def calibrated(policy: dict[str, Any], key: str, score: float | None) -> float | None:
@@ -158,21 +176,86 @@ def predict(policy: dict[str, Any], scores: dict[str, float | None]) -> dict[str
     }
 
 
-def scores_from_outputs(agent_outputs: list[dict[str, Any]]) -> dict[str, float | None]:
+MARKET_POLICY_INPUT = "MARKET_VOLATILITY_PERCENTILE"
+
+
+MARKET_INPUTS = ("volatility_percentile", "mistral_card")
+
+
+def market_policy_score(output: dict[str, Any], mode: str = "volatility_percentile") -> tuple[float | None, str]:
+    """The market score on the scale the policy was learned on, and where it came from.
+
+    ``mode`` is the policy's ``market_input``:
+
+    * ``volatility_percentile`` (v1, ledger.csv): the past-60-day volatility
+      percentile (score = 1 + 9 x percentile; agents/learning/ledger.py::agent_scores).
+      A live LoRA output carries it as ``metrics.baseline_percentile``.
+    * ``mistral_card`` (ledger_mistral.csv): the Mistral LoRA score exactly as the
+      market agent card shows it (agents/learning/market_mistral.py). When the
+      endpoint was unavailable the card shows the volatility rule instead; that
+      score is used and reported as a fallback.
+    """
+    from agents.market.labels import score_from_percentile
+
+    claim = str(output.get("claim_type", ""))
+    if mode == "mistral_card":
+        if claim == "LORA_MODEL_INFERENCE":
+            return _num(output.get("risk_score")), "mistral_card"
+        score, _ = market_policy_score(output, "volatility_percentile")
+        return score, ("volatility_percentile_fallback" if score is not None else "unavailable")
+    if claim == MARKET_POLICY_INPUT:
+        return _num(output.get("risk_score")), "volatility_percentile"
+    pct = _num((output.get("metrics") or {}).get("baseline_percentile"))
+    if pct is None:
+        pct = _num((output.get("metrics") or {}).get("percentile")) if "PERCENTILE" in claim else None
+    if pct is None and output.get("ticker"):
+        # Older reports (legacy MARKET_RULE_BASED formula) carry no percentile: recompute it
+        # from the price data on the report's date, exactly as the ledger did.
+        try:
+            from agents.market.live_scoring import volatility_percentile
+            from agents.market.prompt import prompt_for
+
+            prompt = prompt_for(str(output["ticker"]).upper(), as_of=output.get("as_of_date"))
+            baseline = volatility_percentile(str(output["ticker"]).upper(), prompt=prompt) if prompt else None
+            pct = baseline["percentile"] if baseline else None
+        except Exception:  # missing price files etc.
+            pct = None
+    if pct is not None:
+        return score_from_percentile(pct), "volatility_percentile"
+    # No percentile available (e.g. too little price history): the policy was not
+    # learned on any other market signal, so leave the market agent out rather than misread it.
+    return None, "unavailable"
+
+
+def market_input_of(policy: dict[str, Any] | None) -> str:
+    """Which market signal ``policy`` was learned on (policies before this field: the rule)."""
+    mode = (policy or {}).get("market_input", "volatility_percentile")
+    return mode if mode in MARKET_INPUTS else "volatility_percentile"
+
+
+def scores_from_outputs(agent_outputs: list[dict[str, Any]],
+                        market_input: str = "volatility_percentile") -> dict[str, float | None]:
+    """Agent scores as the policy expects them (market on the signal it was learned on)."""
     scores: dict[str, float | None] = {key: None for key in AGENTS}
     for output in agent_outputs:
         key = AGENT_KEY.get(str(output.get("agent", "")))
-        if key:
+        if key == "market":
+            scores[key] = market_policy_score(output, market_input)[0]
+        elif key:
             scores[key] = _num(output.get("risk_score", output.get("macro_risk_score")))
     return scores
 
 
 def apply_to_outputs(policy: dict[str, Any], agent_outputs: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Final verdict under ``policy`` for the agent outputs of one live run."""
-    scores = scores_from_outputs(agent_outputs)
+    mode = market_input_of(policy)
+    scores = scores_from_outputs(agent_outputs, mode)
     result = predict(policy, scores)
     if result is None:
         return None
+    market_output = next((o for o in agent_outputs if AGENT_KEY.get(str(o.get("agent", ""))) == "market"), {})
+    market_shown = _num(market_output.get("risk_score")) if market_output else None
+    market_input = market_policy_score(market_output, mode)[1] if market_output else "unavailable"
     weights = policy["weights"]
     avail_total = sum(weights[k] for k, v in result["calibrated"].items() if v is not None and weights.get(k, 0) > 0)
     contributions = []
@@ -184,11 +267,12 @@ def apply_to_outputs(policy: dict[str, Any], agent_outputs: list[dict[str, Any]]
             "raw_score": scores[key],
             "calibrated_percentile": None if cal is None else round(cal, 4),
             "learned_weight": round(weights.get(key, 0), 4),
-            "baseline_weight": BASELINE_WEIGHTS[key],
+            "baseline_weight": _current_weights()[key],
             "effective_weight": round(effective, 4),
             "status": "excluded (no score)" if scores[key] is None else "used",
+            **({"shown_score": market_shown, "input": market_input} if key == "market" else {}),
         })
-    return {**result, "contributions": contributions,
+    return {**result, "contributions": contributions, "market_input": market_input,
             "policy_version": policy["version"], "policy_status": policy.get("status", "candidate")}
 
 
@@ -461,7 +545,10 @@ def _next_version() -> str:
 
 
 def learn(ledger_path: Path = LEDGER_PATH) -> dict[str, Any]:
-    rows = _rows(read_ledger(ledger_path))
+    ledger = read_ledger(ledger_path)
+    claims = [r.get("market_claim", "") for r in ledger]
+    market_input = "mistral_card" if claims.count("LORA_MODEL_INFERENCE") > len(claims) / 2 else "volatility_percentile"
+    rows = _rows(ledger)
     train = [r for r in rows if r["split"] == "train" and r["purpose"] == "learn"]
     val = [r for r in rows if r["split"] == "val" and r["purpose"] == "learn"]
     test = [r for r in rows if r["split"] == "test" and r["as_of"] == TEST_DATE]
@@ -475,6 +562,8 @@ def learn(ledger_path: Path = LEDGER_PATH) -> dict[str, Any]:
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "target": TARGET,
         "label_scheme": "ff_30_40_30_v2",
+        "market_input": market_input,
+        "ledger": ledger_path.name,
         "holdout_fingerprint": _split_fingerprint(),
         "learn_dates": sorted({r["as_of"] for r in train}),
         "n_train_rows": len(train),
@@ -536,13 +625,25 @@ def load(kind: str = "best") -> dict[str, Any] | None:
     return None
 
 
-def overview(policy: dict[str, Any], ledger_path: Path = LEDGER_PATH, split: str = "test") -> dict[str, Any]:
+def ledger_of(policy: dict[str, Any] | None) -> Path:
+    """The ledger a policy was learned on (v2: ledger_mistral.csv), so its market input matches."""
+    name = (policy or {}).get("ledger")
+    path = LEDGER_PATH.parent / name if name else LEDGER_PATH
+    # Same ledger with the Fundamental column re-scored by the outcome-trained FinBERT the app
+    # now runs (docs 27.17). Market/sentiment/macro/targets are identical, so v2 is unchanged.
+    rescored = path.with_name(path.stem.removesuffix("_fundv2") + "_fundv2.csv")
+    if rescored.exists():
+        return rescored
+    return path if path.exists() else LEDGER_PATH
+
+
+def overview(policy: dict[str, Any], ledger_path: Path | None = None, split: str = "test") -> dict[str, Any]:
     """Company-by-company current vs learned verdicts against what actually happened.
 
     ``split="test"`` uses the test companies at TEST_DATE (never used for fitting
     or the gate); ``split="val"`` uses validation companies at the learning dates.
     """
-    rows = _rows(read_ledger(ledger_path))
+    rows = _rows(read_ledger(ledger_path or ledger_of(policy)))
     if split == "test":
         rows = [r for r in rows if r["split"] == "test" and r["as_of"] == TEST_DATE]
     else:
@@ -576,21 +677,21 @@ def overview(policy: dict[str, Any], ledger_path: Path = LEDGER_PATH, split: str
     }
 
 
-def company_history(policy: dict[str, Any], ticker: str, ledger_path: Path = LEDGER_PATH) -> dict[str, Any]:
+def company_history(policy: dict[str, Any], ticker: str, ledger_path: Path | None = None) -> dict[str, Any]:
     """One company's current vs learned verdicts at every ledger date, against what happened.
 
     Each row says which split it belongs to: ``train`` rows were used to learn the
     policy (in-sample), ``val`` rows to gate it, ``test`` rows were never used.
     """
     ticker = ticker.upper()
-    rows = [r for r in _rows(read_ledger(ledger_path)) if r["ticker"].upper() == ticker]
+    rows = [r for r in _rows(read_ledger(ledger_path or ledger_of(policy))) if r["ticker"].upper() == ticker]
     base = {r["as_of"]: r for r in _predictions(None, rows)}
     new = {r["as_of"]: r for r in _predictions(policy, rows)}
     history = []
     for as_of in sorted(set(base) & set(new)):
         b, n = base[as_of], new[as_of]
         history.append({
-            "as_of": as_of, "split": b["split"],
+            "as_of": as_of, "split": b["split"], "purpose": b.get("purpose", ""),
             "current_score": round(b["score"], 2), "current_label": b["label"],
             "learned_score": round(n["score"], 2), "learned_label": n["label"], "learned_review": n["review"],
             "realized_label": b["target_label"], "realized_pct": round(b["target"], 4),

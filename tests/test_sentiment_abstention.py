@@ -35,5 +35,12 @@ def test_abstention_is_excluded_from_weighted_verdict():
     ]
     final = c._weighted_critic(outputs)
     assert final["excluded_agents"] == ["Sentiment Agent"]
-    # (5.11*0.35 + 7.54*0.25 + 6.4*0.25) / 0.85
-    assert final["final_risk_score"] == 6.2
+    # Weighted average over the three agents that scored, weights renormalized.
+    from agents.orchestrator import critic_rule
+
+    w = critic_rule.weights()
+    expected = (5.11 * w["fundamental"] + 7.54 * w["market"] + 6.4 * w["macro"]) / (
+        w["fundamental"] + w["market"] + w["macro"])
+    assert abs(final["weighted_average"] - expected) < 1e-3
+    score, label, _ = critic_rule.score_and_label(expected)
+    assert (final["final_risk_score"], final["final_risk_label"]) == (score, label)

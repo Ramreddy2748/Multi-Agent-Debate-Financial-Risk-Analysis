@@ -23,6 +23,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from agents.orchestrator.critic_agent import (
+    _anchor_llm_score,
     _label_from_score,
     _llm_critic,
     _enforce_review_guardrails,
@@ -30,6 +31,7 @@ from agents.orchestrator.critic_agent import (
     _weighted_critic,
     run_specialist_agents,
 )
+from agents.orchestrator import critic_rule
 from agents.orchestrator.monitoring import log_verdict_run
 from agents.orchestrator.policy_evidence import build_policy_evidence_trail
 class DebateState(TypedDict, total=False):
@@ -168,6 +170,8 @@ def revise_positions(state: DebateState) -> DebateState:
         if score_key == "macro_risk_score":
             output["risk_score"] = output[score_key]
         output["risk_label"] = _label_from_score(float(output[score_key]))
+        output.pop("model_label", None)
+        critic_rule.relabel_agent_output(output)  # revised score, same 30/40/30 rule
         output["revision_note"] = (
             "Agent was reassessed against peer contradictions using its supplied evidence; "
             f"support_strength={support_strength:.2f}, median_peer_score={median_score:.2f}."
@@ -185,7 +189,7 @@ def synthesize_verdict(state: DebateState) -> DebateState:
     weighted = _weighted_critic(outputs, query=query)
 
     if llm_result and llm_result.get("critic_type") != "llm_failed_fallback_needed":
-        final = {**weighted, **llm_result}
+        final = {**weighted, **_anchor_llm_score(llm_result, weighted)}
         final.setdefault("risk_offsets", weighted.get("risk_offsets", []))
         final.setdefault("main_risk_drivers", weighted.get("main_risk_drivers", []))
         final.setdefault("agent_scorecard", weighted.get("agent_scorecard", []))

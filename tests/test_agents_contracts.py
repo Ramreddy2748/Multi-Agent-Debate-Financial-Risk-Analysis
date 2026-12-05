@@ -77,7 +77,8 @@ class AgentContractTests(unittest.TestCase):
             {"agent": "Macro-Economic Agent", "risk_score": 8.0, "risk_label": "HIGH", "confidence": 0.8},
         ]
         result = _weighted_critic(outputs)
-        self.assertEqual(result["final_risk_score"], 8.0)
+        # Missing sentiment is dropped and the other weights renormalized: all three are 8.0.
+        self.assertEqual(result["weighted_average"], 8.0)
         self.assertEqual(result["final_risk_label"], "HIGH")
         self.assertEqual(result["excluded_agents"], ["Sentiment Agent"])
         self.assertTrue(result["weights_renormalized"])

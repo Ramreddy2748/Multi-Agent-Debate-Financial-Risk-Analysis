@@ -39,6 +39,7 @@ from agents.orchestrator.critic_agent import (
     run_market_sentiment_agent,
 )
 from agents.market.remote_client import remote_kind
+from agents.orchestrator import critic_rule
 from agents.orchestrator.debate_state_machine import run_debate_state_machine
 from agents.orchestrator.monitoring import log_verdict_run
 from agents.orchestrator.verdict_report import save_json_verdict, save_pdf_verdict
@@ -616,7 +617,9 @@ def _focused_final_output(
         if confidence is not None
     ]
     final_score = round(sum(scores) / len(scores), 2) if scores else 5.0
-    final_label = _risk_label_from_score(final_score)
+    # One agent answered: use its own label (30/40/30 for every agent, docs 27.15).
+    own_labels = {str(o.get("risk_label")) for o in agent_outputs if _agent_score(o) is not None}
+    final_label = own_labels.pop() if len(agent_outputs) == 1 and len(own_labels) == 1 else _risk_label_from_score(final_score)
     confidence = round(sum(confidences) / len(confidences), 2) if confidences else None
     drivers: list[str] = []
     offsets: list[str] = []
@@ -704,7 +707,7 @@ def _run_chat_agents(
     intent_id = intent["id"]
     if intent_id == "fundamental":
         outputs = [attach_rag_context(
-            run_fundamental_agent(ticker, company_name=company_name),
+            critic_rule.relabel_agent_output(run_fundamental_agent(ticker, company_name=company_name)),
             "fundamental",
             query or f"{ticker} fundamental financial risk",
         )]
@@ -718,14 +721,14 @@ def _run_chat_agents(
         return outputs, _focused_final_output({"ticker": ticker, "company": company_name}, query, intent, outputs)
     if intent_id == "sentiment":
         outputs = [attach_rag_context(
-            run_sentiment_agent(ticker, company_name=company_name),
+            critic_rule.relabel_agent_output(run_sentiment_agent(ticker, company_name=company_name)),
             "sentiment",
             query or f"{ticker} financial news sentiment risk",
         )]
         return outputs, _focused_final_output({"ticker": ticker, "company": company_name}, query, intent, outputs)
     if intent_id == "macro":
         outputs = [attach_rag_context(
-            run_macro_agent_safe(ticker, sector=sector, company_name=company_name),
+            critic_rule.relabel_agent_output(run_macro_agent_safe(ticker, sector=sector, company_name=company_name)),
             "macro",
             query or f"{ticker} macroeconomic risk",
         )]
@@ -1052,6 +1055,9 @@ def get_verdict(ticker: str) -> dict[str, Any]:
     debate = _read_json(debate_path)
     debate_final = (debate or {}).get("final_output")
     critic_final = (verdict or {}).get("final_output")
+    # Show the newer of the two saved runs, so the scorecards match the latest critic run.
+    if debate_final and critic_final and verdict_path.stat().st_mtime > debate_path.stat().st_mtime:
+        debate_final = None
     final = debate_final or critic_final or _gold_fallback_verdict(company_payload)
     active_type = "debate" if debate_final else "critic" if critic_final else "fallback"
     return {
@@ -1137,8 +1143,7 @@ LIVE_PREDICTIONS_PATH = DATA_DIR / "learning" / "live_predictions.jsonl"
 
 
 def _current_view(final: dict[str, Any]) -> dict[str, Any]:
-    from agents.learning.policy import BASELINE_WEIGHTS
-    from agents.learning.ledger import AGENTS
+    from agents.orchestrator import critic_rule
 
     return {
         "final_risk_score": final.get("final_risk_score"),
@@ -1146,8 +1151,9 @@ def _current_view(final: dict[str, Any]) -> dict[str, Any]:
         "requires_human_review": bool(final.get("requires_human_review")),
         "review_reasons": final.get("quality_review_reasons") or [],
         "confidence": final.get("confidence"),
-        "weights": {AGENTS[k]: v for k, v in BASELINE_WEIGHTS.items()},
-        "label_rule": "score <= 3.5 LOW, <= 6.0 MODERATE, else HIGH (fixed, uncited)",
+        "weights": critic_rule.weights_by_name(),
+        "weights_method": "Bates-Granger (1969): weight proportional to 1 / error on training companies",
+        "label_rule": critic_rule.label_rule_text(),
     }
 
 
@@ -1206,7 +1212,10 @@ def self_improving_scores() -> dict[str, Any]:
                 rec = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if rec.get("policy_version") == policy.get("version") and rec.get("ticker"):
+            # Only reuse records that fed the policy the market signal it was learned on
+            # (older records without market_input passed the LoRA score to a rule-trained policy).
+            if (rec.get("policy_version") == policy.get("version") and rec.get("ticker")
+                    and rec.get("market_input") == learned.market_input_of(policy)):
                 live[rec["ticker"]] = {**rec["learned"], "logged_at": rec.get("logged_at")}
     scores: dict[str, Any] = {}
     for path in sorted((DATA_DIR / "verdicts").glob("*_risk_verdict.json")):
@@ -1271,10 +1280,11 @@ def self_improving_compare(request: SelfImprovingRequest) -> dict[str, Any]:
         "logged_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "ticker": verdict["ticker"],
         "as_of_dates": {o.get("agent"): o.get("as_of_date") for o in outputs},
-        "scores": learned.scores_from_outputs(outputs),
+        "scores": learned.scores_from_outputs(outputs, learned.market_input_of(policy)),
         "current": {k: current[k] for k in ("final_risk_score", "final_risk_label", "requires_human_review")},
         "learned": {k: improved[k] for k in ("final_risk_score", "final_risk_label", "requires_human_review")},
         "policy_version": policy["version"],
+        "market_input": improved.get("market_input"),
     }
     LIVE_PREDICTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
     with LIVE_PREDICTIONS_PATH.open("a", encoding="utf-8") as handle:
