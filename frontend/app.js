@@ -447,7 +447,7 @@ function renderAdvisorAnswer(answer) {
       <strong>${answer.stance}</strong>
       <span>Research guidance, not personal financial advice</span>
     </div>
-    <p>${answer.body}</p>
+    <p>${answer.companyPrefix ? `<strong>${escapeHtml(answer.companyPrefix)}:</strong> ` : ""}${answer.body}</p>
     <ul class="answer-bullets"></ul>
   `;
   const list = box.querySelector(".answer-bullets");
@@ -550,7 +550,9 @@ function setTextList(id, items, emptyText) {
 function renderDecisionHero(row, finalOutput, verdictPayload, answer) {
   const score = finalOutput.final_risk_score ?? row.composite_risk;
   const label = finalOutput.final_risk_label ?? row.risk_label ?? "-";
-  const mode = verdictPayload.active_verdict_type === "debate" ? "debate verdict" : verdictPayload.active_verdict_type === "critic" ? "critic verdict" : "gold fallback";
+  // An Ask ("chat") answer runs the agents and the critic, so it is a critic verdict, not a Gold fallback.
+  const type = verdictPayload.active_verdict_type;
+  const mode = type === "debate" ? "debate verdict" : (type === "critic" || type === "chat") ? "critic verdict" : "gold fallback";
   const report = verdictPayload.active_verdict_type === "debate" ? verdictPayload.debate : verdictPayload.verdict;
   const executionMode = report?.execution_mode || "baseline";
   const confidence = finalOutput.confidence === null || finalOutput.confidence === undefined ? "-" : fmt(finalOutput.confidence, 2);
@@ -559,7 +561,7 @@ function renderDecisionHero(row, finalOutput, verdictPayload, answer) {
   $("recommendationBadge").textContent = answer.stance;
   $("recommendationBadge").className = `recommendation-badge ${answer.className || ""}`;
   $("heroSummary").textContent = `${row.ticker} is ${label} risk under the current ${mode}.`;
-  $("heroRationale").textContent = answer.body;
+  $("heroRationale").textContent = answer.companyPrefix ? `${answer.companyPrefix}: ${answer.body}` : answer.body;
   $("heroScore").textContent = fmt(score, 2);
   $("heroConfidence").textContent = confidence;
   $("heroReview").textContent = reviewState;
@@ -1280,8 +1282,10 @@ async function runChatQuestion(row, question = "") {
     const answer = payload.answer || buildInvestmentAnswer(payload.company || row, final, question, false);
     const currentRow = payload.company || row;
     const answerCompany = currentRow.company && currentRow.company !== currentRow.ticker ? `${currentRow.company} (${currentRow.ticker})` : currentRow.ticker;
+    // Always say which company this verdict is for. Kept separate from the text so plain-text
+    // views do not show raw markup; the answer card renders it in bold.
     if (answer.body && !String(answer.body).includes(currentRow.ticker)) {
-      answer.body = `<strong>${escapeHtml(answerCompany)}:</strong> ${answer.body}`;  // always say which company this verdict is for
+      answer.companyPrefix = answerCompany;
     }
     if (answer.stance && !String(answer.stance).includes(currentRow.ticker)) answer.stance = `${answer.stance}: ${escapeHtml(currentRow.ticker)}`;
     const focusedPayload = {
