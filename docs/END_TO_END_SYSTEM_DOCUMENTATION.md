@@ -1844,7 +1844,10 @@ Both models are scored on the same refreshed examples. The new model's probabili
 - **Garbled headlines.** 3,668 of 256,749 NewsAPI headlines arrived as UTF-8 text decoded as Latin-1 ("Appaloosaâ€™s"). `agents/sentiment/finbert.fix_mojibake` reverses this when headlines are loaded; the data file is unchanged and correct text such as "Nestlé" is left alone.
 - **NVDA 2026-11-20 checked, kept.** The −14% / +31% move is real: the chip sector fell the same day (AMD −14%, AVGO −13%, MU −15%, INTC −8%; AAPL and MSFT about −2%) and rebounded on 11-23. NVDA's open/high/low/close are consistent, volume doubled, and a fresh Yahoo download matches. Its HIGH verdict (9.32) is correct.
 - **Mistral Market model back online.** AAPL, NVDA, JPM, XOM and MSFT were run on the website; every Market card came from the Mistral LoRA on the HF endpoint (AAPL 4.38 MODERATE, final 5.18 MODERATE; it was 3.59 LOW on the fallback).
-- **Tests.** Added `test_relabel_updates_evidence_that_quotes_the_old_label` and `test_news_mojibake_is_repaired`; **96 passed**, one non-failing deprecation warning. The only browser console error is a missing `favicon.ico`.
+- **Market card beta.** Yahoo reports no beta for six companies (SNDK, CTVA, FDXF, FISV, HONA, Q), so the card showed a 1.00 placeholder while the Mistral model was given the beta computed from returns (SNDK: 2.88). The card now shows the beta the model saw; scores are unchanged.
+- **Headline read before its description.** "Prediction: Meta Could Be One of the Biggest AI Winners" was rated NEGATIVE because the description's background sentence ("Meta shed 17% in a month…", NEGATIVE 0.97) was scored with the headline (POSITIVE 0.78 alone). When the headline names the company it is now scored alone, and the description's sentences about the company are used only if the headline is neutral. Headlines that do not name the company keep the earlier rule (Appaloosa → "Apple was exited"). META sentiment: 4.0 MODERATE.
+- **SNDK final 10.0 is by design.** Its weighted average (8.20) is above every training company's (maximum 8.08), so its percentile is 1.0 and the score is 1 + 9 × 1.0 = 10.0. Scores above the training range are capped.
+- **Tests.** Added `test_relabel_updates_evidence_that_quotes_the_old_label`, `test_news_mojibake_is_repaired` and `test_headline_naming_the_company_is_scored_before_its_description`; **97 passed**, one non-failing deprecation warning. The only browser console error is a missing `favicon.ico`.
 
 **Guards that keep earlier results valid.**
 - **Train / val / test split.** It is drawn from the Gold table, and Gold changes when data is refreshed. Rebuilding it from the new Gold table would have moved **171 companies** between splits. The split's source table is now frozen at `data/eval/holdout_source_gold.csv`, and rebuilds use it. The persisted split is unchanged.
@@ -1853,6 +1856,8 @@ Both models are scored on the same refreshed examples. The new model's probabili
 **Known issues.**
 - **Mistral market model needs the paid HF endpoint.** New prices create prompts that are not in the cache; when the endpoint is paused, the Market card falls back to the volatility rule.
 - **Macro scores are bunched.** 6.40 already ranks at the 99th percentile among training companies, so most sectors currently show HIGH.
+- **FinBERT misreads contrarian headlines.** "Meta: The AI Spending Fear Is Overdone" is bullish but is rated NEGATIVE.
+- **Passing mentions.** A headline about another company can be picked up when its description names this company ("CoreWeave … loan backed by Meta-contracted Nvidia chips" appears for META).
 - **No November prices** for 8 companies (AES, AVB, CTRA, EA, KVUE, PSKY, TECH, WBD), probably acquired or delisted. They keep their old price files. ASML reports to SEC under IFRS, so its SEC data was not refreshed.
 
 **Reproduce**

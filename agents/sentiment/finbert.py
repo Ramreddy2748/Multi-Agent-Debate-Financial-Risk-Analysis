@@ -360,6 +360,29 @@ def _focus_on_target(row: dict[str, str], ticker: str, company: str) -> tuple[st
     return join(parts), False
 
 
+def _headline_candidates(row: dict[str, str], ticker: str, company: str) -> list[tuple[str, bool]]:
+    """Texts to score, in priority order: the first one FinBERT does not call neutral wins.
+
+    When the headline names the company, the headline is the article's point and the
+    description is background: "Meta Could Be One of the Biggest AI Winners" (POSITIVE 0.78)
+    was rated NEGATIVE because the description's "Meta shed 17% in a month" (NEGATIVE 0.97)
+    was scored with it. So the headline is scored alone and the description's sentences
+    about the company are used only if the headline is neutral. Headlines that do not
+    name the company keep ``_focus_on_target``.
+    """
+    split = lambda field: [p.strip() for p in _CLAUSE_SPLIT.split(str(row.get(field) or "")) if p and p.strip()]
+    title, desc = split("title"), split("description")
+    title_about = [p for p in title if _mentions_target(p, ticker, company)]
+    if not title_about:
+        return [_focus_on_target(row, ticker, company)]
+    join = lambda items: " ".join(p if p[-1] in ".!?" else p + "." for p in items)
+    candidates = [(join(title_about), len(title_about) < len(title) or bool(desc))]
+    desc_about = [p for p in desc if _mentions_target(p, ticker, company)]
+    if desc_about:
+        candidates.append((join(desc_about), True))
+    return candidates
+
+
 def _score_headlines_with_finbert(
     news_rows: list[dict[str, str]], ticker: str = "", company: str = ""
 ) -> dict[str, Any] | None:
@@ -378,16 +401,16 @@ def _score_headlines_with_finbert(
         pairs = []
         for row in news_rows:
             if ticker:
-                text, focused = _focus_on_target(row, ticker, company or ticker)
+                candidates = [c for c in _headline_candidates(row, ticker, company or ticker) if c[0]]
             else:
                 text = ". ".join(part for part in [row.get("title", ""), row.get("description", "")] if part).strip()
-                focused = False
-            if text:
-                pairs.append((row, text, focused))
+                candidates = [(text, False)] if text else []
+            if candidates:
+                pairs.append((row, candidates))
         if not pairs:
             return {"items": [], "model_name": runtime["model_name"]}
         cache = runtime.setdefault("prob_cache", {})
-        todo = list(dict.fromkeys(text for _, text, _ in pairs if text not in cache))
+        todo = list(dict.fromkeys(text for _, cands in pairs for text, _ in cands if text not in cache))
         if todo:
             # One padded batch instead of one forward pass per headline; each
             # headline's probabilities are cached, so repeat requests are free.
@@ -395,10 +418,15 @@ def _score_headlines_with_finbert(
             with MODEL_LOCK, torch.no_grad():
                 batch_probs = torch.softmax(model(**inputs).logits, dim=-1).detach().cpu().tolist()
             cache.update(zip(todo, batch_probs))
-        for row, text, focused in pairs:
+        def top(text: str) -> tuple[int, str]:
             probs = cache[text]
-            label_idx = max(range(len(probs)), key=lambda idx: probs[idx])
-            label = id2label.get(label_idx, str(label_idx)).lower()
+            idx = max(range(len(probs)), key=lambda i: probs[i])
+            return idx, id2label.get(idx, str(idx)).lower()
+
+        for row, candidates in pairs:
+            text, focused = next(((t, f) for t, f in candidates if top(t)[1] != "neutral"), candidates[0])
+            probs = cache[text]
+            label_idx, label = top(text)
             sentiment_value = 1.0 if label == "positive" else -1.0 if label == "negative" else 0.0
             scored.append({
                 "title": row.get("title", ""),

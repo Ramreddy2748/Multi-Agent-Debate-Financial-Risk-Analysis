@@ -78,3 +78,16 @@ def test_fallbacks_and_market_are_not_relabelled():
     assert "model_label" not in critic_rule.relabel_agent_output(dict(market))
     abstain = {"agent": "Sentiment Agent", "risk_score": None, "risk_label": "UNAVAILABLE", "claim_type": "FINBERT_SENTIMENT_INFERENCE"}
     assert critic_rule.relabel_agent_output(dict(abstain))["risk_label"] == "UNAVAILABLE"
+
+
+def test_headline_naming_the_company_is_scored_before_its_description():
+    from agents.sentiment.finbert import _headline_candidates
+
+    meta = {"title": "Prediction: Meta Could Be One of the Biggest AI Winners Over the Next 5 Years",
+            "description": "Meta shed 17% in a month after a nine-figure legal charge. Yet a new AI product is drawing users."}
+    cands = _headline_candidates(meta, "META", "Meta Platforms")
+    assert cands[0][0] == "Prediction: Meta Could Be One of the Biggest AI Winners Over the Next 5 Years."
+    assert cands[1][0] == "Meta shed 17% in a month after a nine-figure legal charge."  # used only if the headline is neutral
+    # A headline that does not name the company keeps the sentences about it.
+    apple = {"title": "Tracking Appaloosa's Portfolio - Q3 2026", "description": "Micron grew. Apple was exited."}
+    assert _headline_candidates(apple, "AAPL", "Apple") == [("Apple was exited.", True)]
