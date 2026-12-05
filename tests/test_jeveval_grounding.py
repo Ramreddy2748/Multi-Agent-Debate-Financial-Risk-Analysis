@@ -86,6 +86,10 @@ class PerturbTests(unittest.TestCase):
         self.assertTrue(new_numbers)
         self.assertFalse(new_numbers & jg._numbers_in(case["input"]))
 
+    def test_prefers_decimal_values_over_context_integers(self):
+        case = {"case_id": "X", "input": '{"horizon": 60, "vol": 11.0}', "actual_output": "Next 60 days volatility 11.0%."}
+        self.assertTrue(jg.perturb(case)["perturbation"].startswith("11.0"))
+
     def test_returns_none_when_no_grounded_number(self):
         case = {"case_id": "X", "input": "beta 1.31", "actual_output": "Risk looks elevated."}
         self.assertIsNone(jg.perturb(case))

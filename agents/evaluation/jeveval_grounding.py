@@ -244,7 +244,10 @@ def perturb(case: dict[str, Any]) -> dict[str, Any] | None:
     """Replace the first number that also appears in the input with a wrong one."""
     input_numbers = _numbers_in(case["input"])
     text = case["actual_output"]
-    for match in _NUMBER_RE.finditer(text):
+    # Prefer substantive values (with decimals, e.g. 11.00 or 4.6) over context integers
+    # such as the 60-day horizon or the /10 scale, which a reader may not treat as evidence.
+    matches = sorted(_NUMBER_RE.finditer(text), key=lambda m: "." not in m.group(0))
+    for match in matches:
         raw = match.group(0)
         clean = raw.lstrip("+").replace(",", "")
         if clean not in input_numbers or clean in {"0", "1", "10"}:
