@@ -1087,7 +1087,7 @@ Every agent returns a score from 1 (lowest risk) to 10 (highest risk).
 | Fundamental | FinBERT predicts LOW / MODERATE / HIGH with a confidence; the score is placed inside that label's band: LOW 2.0-3.5, MODERATE 4.25-6.0, HIGH 6.25-8.75 |
 | Sentiment | each relevant headline is +1 positive, 0 neutral, -1 negative; score = 5 - 3 x average sentiment + 2 x share of negative headlines |
 | Macro | Phi-4-mini forecasts the sector ETF's volatility over the next 60 trading days; that forecast is turned into the macro score |
-| Critic (current) | Bates–Granger weighted average (Fundamental 0.17, Market 0.48, Sentiment 0.19, Macro 0.16), ranked against training companies and labelled 30/40/30; the Claude critic may move it by at most 1.0 point (section 27.14). Until 2026-12-04: hand weights 0.35 / 0.25 / 0.15 / 0.25 with 3.5 / 6.0 cut-offs |
+| Critic (current) | Bates–Granger weighted average (Fundamental 0.26, Market 0.43, Sentiment 0.17, Macro 0.14), ranked against training companies and labelled 30/40/30; the Claude critic may move it by at most 1.0 point (section 27.14). Until 2026-12-04: hand weights 0.35 / 0.25 / 0.15 / 0.25 with 3.5 / 6.0 cut-offs |
 | Self-improving critic | each agent's score is calibrated to a real-risk percentile, then combined with learned weights (27.4); score = 1 + 9 x percentile |
 
 ### 27.3 How are LOW, MODERATE and HIGH assigned?
@@ -1574,33 +1574,33 @@ The agent splits only at sentence breaks, not at colons or dashes. A colon usual
 
 | | Before | Now | Source |
 |---|---|---|---|
-| Weights | Fundamental 0.35, Market 0.25, Sentiment 0.15, Macro 0.25, chosen by judgment | Fundamental **0.17**, Market **0.48**, Sentiment **0.19**, Macro **0.16**, fitted on training companies | Bates & Granger (1969); Stock & Watson (2004) |
+| Weights | Fundamental 0.35, Market 0.25, Sentiment 0.15, Macro 0.25, chosen by judgment | Fundamental **0.26**, Market **0.43**, Sentiment **0.17**, Macro **0.14**, fitted on training companies (refitted 2026-12-05 after the Fundamental retrain, 27.17) | Bates & Granger (1969); Stock & Watson (2004) |
 | Labels | score ≤ 3.5 LOW, ≤ 6.0 MODERATE, else HIGH, chosen by judgment | rank among training companies: bottom 30% LOW, middle 40% MODERATE, top 30% HIGH | Fama & French (1993), same as the ground truth and the market agent |
 | Score | the weighted average itself | 1 + 9 × percentile of the weighted average | same scale as the market agent and the self-improving critic |
 | Claude critic | could choose its own weights (JevEval, PR #15) | gets the weights in its prompt; code keeps it within ±1.0 of the rule and re-labels it | section 27.12 and PR #15 findings |
 
-**How the weights are found (Bates–Granger).** An agent that was more accurate in the past gets more weight. Accuracy is measured as the mean squared error between the agent's score (on the 0–1 percentile scale) and the realized 60-day risk percentile, on **training companies only**. The weight is 1 / error, scaled so the weights sum to 1. The market agent's error (0.036) is about a third of the others' (0.09–0.11), so it gets about half the weight. The full calculation is in 28.6.
+**How the weights are found (Bates–Granger).** An agent that was more accurate in the past gets more weight. Accuracy is measured as the mean squared error between the agent's score (on the 0–1 percentile scale) and the realized 60-day risk percentile, on **training companies only**. The weight is 1 / error, scaled so the weights sum to 1. The market agent has the smallest error (0.036), so it gets the most weight. The retrained Fundamental agent (0.059) comes next, and Sentiment and Macro (0.09–0.11) get the least. The full calculation is in 28.6.
 
 **Why 30/40/30 labels.**
 - They are the 30th / 70th percentile breakpoints of Fama & French (1993).
 - The ground truth that every model is graded on already uses them (27.3).
 - The old 3.5 / 6.0 cut-offs gave almost no LOW labels: 2% on test companies, against 30% in reality.
 
-**Results** (ledger_mistral.csv, the active policy's ledger; held-out rows on the learning dates):
+**Results** (ledger_mistral_fundv2.csv: the active policy's ledger with Fundamental re-scored by the retrained model, 27.17; held-out rows on the learning dates):
 
 | Rule | Split | n | Spearman ρ | Macro-F1 | LOW / MOD / HIGH share |
 |---|---|---:|---:|---:|---|
-| Hand weights + 3.5 / 6.0 (before) | validation | 320 | 0.643 | 0.410 | 3% / 73% / 25% |
-| Hand weights + 30/40/30 | validation | 320 | 0.643 | 0.589 | 22% / 45% / 34% |
-| **Bates–Granger + 30/40/30 (now)** | validation | 320 | **0.750** | **0.649** | 21% / 46% / 33% |
-| Hand weights + 3.5 / 6.0 (before) | test | 300 | 0.622 | 0.441 | 2% / 77% / 20% |
-| Hand weights + 30/40/30 | test | 300 | 0.622 | 0.599 | 27% / 42% / 31% |
-| **Bates–Granger + 30/40/30 (now)** | test | 300 | **0.748** | 0.582 | 22% / 43% / 35% |
+| Hand weights + 3.5 / 6.0 (before) | validation | 320 | 0.717 | 0.457 | 4% / 66% / 30% |
+| Hand weights + 30/40/30 | validation | 320 | 0.717 | 0.615 | 22% / 46% / 33% |
+| **Bates–Granger + 30/40/30 (now)** | validation | 320 | **0.761** | **0.659** | 23% / 43% / 34% |
+| Hand weights + 3.5 / 6.0 (before) | test | 300 | 0.718 | 0.508 | 5% / 66% / 29% |
+| Hand weights + 30/40/30 | test | 300 | 0.718 | 0.613 | 26% / 40% / 34% |
+| **Bates–Granger + 30/40/30 (now)** | test | 300 | **0.769** | **0.649** | 23% / 40% / 37% |
 | Truth | | | | | 30% / 40% / 30% |
 
 **What this shows.**
-1. **Labels:** switching to 30/40/30 alone raises macro-F1 from about 0.43 to about 0.59. Most of the old critic's label errors came from the cut-offs, not the weights.
-2. **Weights:** Bates–Granger raises Spearman ρ from about 0.63 to 0.75 on both splits. On F1 it is better on validation (0.649 vs 0.589) and slightly lower on test (0.582 vs 0.599). The F1 difference is within normal sampling noise for 300 rows, so we claim the ranking gain, not an F1 gain.
+1. **Labels:** switching to 30/40/30 alone raises macro-F1 from about 0.48 to about 0.61. Most of the old critic's label errors came from the cut-offs, not the weights.
+2. **Weights:** Bates–Granger raises Spearman ρ from 0.72 to 0.76–0.77, and macro-F1 by a further 0.04 on both splits (0.615 → 0.659 validation, 0.613 → 0.649 test).
 3. **The self-improving critic** still ranks best, because it learns calibrations and near-full market weight (27.6, 27.9). Bates–Granger is the simple, fully explainable baseline: four numbers, one formula.
 
 **What this changes elsewhere.**
@@ -1609,7 +1609,7 @@ The agent splits only at sentence breaks, not at colons or dashes. A colon usual
 - The self-improving critic's learning still shrinks toward the hand weights (its ridge prior), so v1 and v2 stay exactly reproducible.
 - Sentiment, macro and fundamental labels moved to 30/40/30 as well (27.15).
 
-**How to say it to the professor.** "The current critic combines the four agents with Bates–Granger weights: each agent is weighted by the inverse of its past error on training companies (Bates & Granger 1969). The combined score is ranked against training companies and labelled with Fama–French 30/40/30 breakpoints (Fama & French 1993), the same rule as our ground truth. No number in the rule is hand-picked. This improved Spearman ρ from 0.62 to 0.75 on test companies, and macro-F1 from 0.44 to 0.58."
+**How to say it to the professor.** "The current critic combines the four agents with Bates–Granger weights: each agent is weighted by the inverse of its past error on training companies (Bates & Granger 1969). The combined score is ranked against training companies and labelled with Fama–French 30/40/30 breakpoints (Fama & French 1993), the same rule as our ground truth. No number in the rule is hand-picked. On test companies it improves Spearman ρ from 0.72 to 0.77, and macro-F1 from 0.51 to 0.65."
 
 **Reproduce**
 
@@ -1663,7 +1663,7 @@ The old rules piled labels into MODERATE. Macro **never** said HIGH and Fundamen
 - The sentiment reference was built before the headline fix (27.13). Rebuilding the ledger with the new sentiment scores will refresh it (`python3 -m agents.learning.bates_granger fit`).
 - Macro scores take only 16 distinct values (one forecast per sector and date), so its percentiles move in steps.
 
-### 27.16 Why the Fundamental agent is nearly random: diagnosis
+### 27.16 Why the first Fundamental agent was nearly random: diagnosis (fixed in 27.17)
 
 **Symptom.** Fundamental scores have Spearman ρ of about 0 with the real outcome (train 0.015, validation 0.045, test −0.030), its old labels never say LOW, and companies it calls HIGH were on average slightly *less* risky (mean outcome percentile 0.48 vs 0.51 for MODERATE).
 
@@ -1695,7 +1695,7 @@ The old rules piled labels into MODERATE. Macro **never** said HIGH and Fundamen
 | Net loss (yes / no) | +0.17 | +0.13 | +0.06 | loss-making firms are riskier |
 | Liabilities / assets | −0.16 | −0.06 | −0.24 | |
 | **Simple fitted model** of these 8 ratios (ridge on ranks, fitted on train) | 0.43 | **0.37** | **0.45** | |
-| Fundamental FinBERT (now) | 0.02 | 0.05 | −0.03 | |
+| First Fundamental FinBERT (before 27.17) | 0.02 | 0.05 | −0.03 | |
 
 These are the same kinds of accounting variables that predict distress and volatility in the literature: size, profitability, leverage and cash (Campbell, Hilscher & Szilagyi 2008). The data is fine; the model's input and training target are the problem.
 
@@ -1748,12 +1748,12 @@ The model now separates risky from safe companies. Those it calls HIGH ended up 
 | | Before | Now |
 |---|---|---|
 | Fundamental error (MSE) on training companies | 0.100 | **0.059** |
-| Weights F / M / S / Macro | 0.17 / 0.48 / 0.19 / 0.16 | **0.26 / 0.43 / 0.17 / 0.14** |
+| Fundamental weight | 0.17 | **0.26** |
 | Old rule, test Spearman ρ | 0.748 | **0.769** |
 | Old rule, test macro-F1 | 0.582 | **0.649** |
 | Old rule, validation macro-F1 | 0.649 | **0.659** |
 
-Section 28.6 shows the calculation with the 2026-12-04 weights. The method is the same; only the four numbers changed.
+Sections 27.14 and 28.6 show the current weights (0.26 / 0.43 / 0.17 / 0.14) and the full calculation.
 
 **Self-improving critic.**
 - **v2 stays active.** It gives Fundamental almost no weight (0.0002), so its verdicts do not change.
@@ -1867,7 +1867,7 @@ AAPL: sector ETF XLK, forecast volatility 20.8%, score **7.4**, label **HIGH** (
 
 ### 28.6 Current critic: Bates–Granger weights and 30/40/30 labels
 
-Since 2026-12-04 (section 27.14). Code: `agents/orchestrator/critic_rule.py`; fitted numbers: `agents/orchestrator/critic_weights.json`.
+Since 2026-12-04 (section 27.14); weights refitted on 2026-12-05 after the Fundamental retrain (27.17). Code: `agents/orchestrator/critic_rule.py`; fitted numbers: `agents/orchestrator/critic_weights.json`.
 
 **Step 1: weights (fitted once, on training companies only).** Each agent's score is put on the percentile scale, and its error is compared with what really happened:
 
@@ -1879,11 +1879,11 @@ weight_i = (1 / MSE_i) / Σ_j (1 / MSE_j)                   (Bates & Granger 196
 
 | Agent | Training rows | MSE | 1 / MSE | Weight |
 |---|---:|---:|---:|---:|
-| Fundamental | 1,388 | 0.10017 | 9.98 | **0.1733** |
-| Market | 1,375 | 0.03621 | 27.62 | **0.4794** |
-| Sentiment | 1,388 | 0.09368 | 10.67 | **0.1853** |
-| Macro | 1,388 | 0.10721 | 9.33 | **0.1620** |
-| **Sum** | | | 57.60 | **1.0000** |
+| Fundamental | 1,388 | 0.05900 | 16.95 | **0.2625** |
+| Market | 1,375 | 0.03621 | 27.62 | **0.4277** |
+| Sentiment | 1,388 | 0.09368 | 10.67 | **0.1653** |
+| Macro | 1,388 | 0.10721 | 9.33 | **0.1445** |
+| **Sum** | | | 64.57 | **1.0000** |
 
 **Step 2: weighted average.** Agents without a score are dropped and the remaining weights renormalized:
 
@@ -1898,21 +1898,21 @@ score = 1 + 9 × percentile
 label = LOW if percentile ≤ 0.30, MODERATE if ≤ 0.70, else HIGH   (score cut-offs 3.7 / 7.3)
 ~~~
 
-In weighted-average units the 30th and 70th percentiles of the training rows are 4.54 and 6.17.
+In weighted-average units the 30th and 70th percentiles of the training rows are 4.63 and 6.22.
 
-**AAPL** (agent scores from the saved run; sentiment 5.60 after the headline fix, 27.13):
+**AAPL** (Fundamental 5.52 from the retrained FinBERT, 27.17; sentiment 5.60 after the headline fix, 27.13):
 
 | Agent | Weight | Score | Weight × score |
 |---|---:|---:|---:|
-| Fundamental | 0.1733 | 5.10 | 0.8838 |
-| Market | 0.4794 | 4.72 | 2.2628 |
-| Sentiment | 0.1853 | 5.60 | 1.0377 |
-| Macro | 0.1620 | 7.40 | 1.1988 |
-| **Sum** | **1.0000** | | **5.3831** |
+| Fundamental | 0.2625 | 5.52 | 1.4490 |
+| Market | 0.4277 | 4.72 | 2.0187 |
+| Sentiment | 0.1653 | 5.60 | 0.9257 |
+| Macro | 0.1445 | 7.40 | 1.0693 |
+| **Sum** | **1.0000** | | **5.4627** |
 
-Weighted average 5.383 lies between 4.54 and 6.17. Its percentile among training rows is 0.5029, so score = 1 + 9 × 0.5029 = **5.53**, label **MODERATE**. App: weighted_average 5.383, risk_percentile 0.5029, final_risk_score 5.53 MODERATE ✓
+Weighted average 5.463 lies between 4.63 and 6.22. Its percentile among training rows is 0.5014, so score = 1 + 9 × 0.5014 = **5.51**, label **MODERATE** (`critic_rule.predict` gives weighted_average 5.463, percentile 0.5014, score 5.51 MODERATE ✓).
 
-**If sentiment were missing:** (0.8838 + 2.2628 + 1.1988) / (0.1733 + 0.4794 + 0.1620) = 4.3454 / 0.8147 = 5.334, which is then ranked the same way.
+**If sentiment were missing:** (1.4490 + 2.0187 + 1.0693) / (0.2625 + 0.4277 + 0.1445) = 4.5370 / 0.8347 = 5.436, which is then ranked the same way (percentile 0.4942, score 5.45 MODERATE).
 
 **Claude critic.** When the Claude critic is on, it receives these weights, the formula and the rule's score. Code keeps its answer within ±1.0 point of the rule's score and re-labels it with 3.7 / 7.3 (`_anchor_llm_score`).
 
