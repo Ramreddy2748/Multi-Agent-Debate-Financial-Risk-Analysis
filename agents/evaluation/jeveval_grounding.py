@@ -174,7 +174,9 @@ def macro_case(report: dict) -> dict[str, Any] | None:
                 return None
             input_text = _dump({"ticker": report.get("ticker"), "sector": output.get("sector"),
                                 "as_of_date": output.get("as_of_date"), "risk_score": output.get("risk_score"),
-                                "risk_label": output.get("risk_label"), "metrics": output.get("metrics")})
+                                "risk_label": output.get("risk_label"), "metrics": output.get("metrics"),
+                                "score_scale": "1-10", "forecast_horizon_trading_days": 60,
+                                "model": "Phi-4-mini LoRA"})
             return _case(report, "macro", "template", input_text, text)
         if claim != "DERIVED_ESTIMATE" or output.get("error"):
             return None  # fallback / local rules
@@ -204,17 +206,16 @@ def critic_case(report: dict) -> dict[str, Any] | None:
     )
     if not text:
         return None
-    specialists = [
-        {key: output.get(key) for key in _SPECIALIST_KEYS if output.get(key) not in (None, "", [], {})}
-        for output in report.get("agent_outputs", [])
-    ]
-    input_text = _dump({
-        "ticker": report.get("ticker"),
-        "specialist_outputs": specialists,
-        # The critic's own computed verdict is a legitimate derived value.
+    # Judge against exactly what the critic received: the same prompt builder the
+    # critic uses (all specialist outputs, including RAG context), not a summary.
+    prompt = {"query": report.get("query", ""), "agent_outputs": report.get("agent_outputs", [])}
+    input_text = json.dumps({
+        **prompt,
+        # The critic's own verdict is a legitimate derived value.
         "critic_computed_score": final.get("final_risk_score"),
         "critic_computed_label": final.get("final_risk_label"),
-    })
+        "score_scale": "1-10",
+    }, indent=1, sort_keys=True, default=str, ensure_ascii=False)
     critic_type = str(final.get("critic_type", ""))
     variant = "llm" if critic_type.startswith(("claude:", "llm:")) else "template"
     return _case(report, "critic", variant, input_text, text, critic_type=critic_type)
@@ -261,6 +262,43 @@ def perturb(case: dict[str, Any]) -> dict[str, Any] | None:
         changed["perturbation"] = f"{raw} -> {new}"
         return changed
     return None
+
+
+_MODEL_NAMES_RE = re.compile(r"(Phi-4(-mini)?|Qwen2\.5(-1\.5B)?|Mistral-7B|claude-[\w.-]+|v\d+(\.\d+)*)", re.I)
+_DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}\b")
+
+
+def _number_values(text: str) -> tuple[set[str], list[str]]:
+    """Dates (as strings) and other numbers (as strings) in a text, ignoring model names."""
+    text = _MODEL_NAMES_RE.sub(" ", text)
+    dates = set(_DATE_RE.findall(text))
+    text = _DATE_RE.sub(" ", text)
+    return dates, [m.group(0).lstrip("+").replace(",", "") for m in _NUMBER_RE.finditer(text)]
+
+
+def _matches(token: str, candidates: list[float]) -> bool:
+    value = float(token)
+    decimals = len(token.split(".")[1]) if "." in token else 0
+    tol = 0.5 * 10 ** (-decimals) + 1e-9
+    for c in candidates:
+        for scaled in (c, c * 100, c / 100, -c, abs(c)):
+            if abs(round(scaled, decimals) - value) <= tol:
+                return True
+    return False
+
+
+def unsupported_numbers(output: str, input_text: str) -> list[str]:
+    """Numbers (and dates) in output that no input number matches after rounding or % scaling."""
+    out_dates, out_nums = _number_values(output)
+    in_dates, in_nums = _number_values(input_text)
+    candidates = [float(n) for n in in_nums]
+    missing = sorted(d for d in out_dates if d not in in_dates)
+    for tok in out_nums:
+        if tok in {"0", "1"}:
+            continue
+        if not _matches(tok, candidates) and tok not in missing:
+            missing.append(tok)
+    return missing
 
 
 # --------------------------------------------------------------------------- #
@@ -321,12 +359,18 @@ def score_cases(cases: list[dict]) -> list[dict]:
     for i, case in enumerate(cases, 1):
         metric = metrics[case["target"]]
         row = {k: case.get(k) for k in ("case_id", "ticker", "target", "variant", "perturbed", "perturbation")}
+        missing = unsupported_numbers(case["actual_output"], case["input"])
+        row["unsupported_numbers"] = len(missing)
+        row["unsupported_list"] = " ".join(missing)
         try:
             metric.measure(LLMTestCase(input=case["input"], actual_output=case["actual_output"]))
             row["score"] = round(float(metric.score), 4)
             row["passed"] = bool(metric.score >= 0.5)
             row["reason"] = metric.reason
-            row["breakdown"] = json.dumps(getattr(metric, "score_breakdown", None), default=str)
+            breakdown = getattr(metric, "score_breakdown", None) or []
+            row["breakdown"] = json.dumps(breakdown, default=str)
+            first = breakdown[0] if breakdown and isinstance(breakdown[0], dict) else {}
+            row["number_question"] = first.get("value")
         except Exception as exc:  # keep going; one failure should not stop the run
             row["error"] = f"{type(exc).__name__}: {exc}"
         rows.append(row)
@@ -338,34 +382,44 @@ def score_cases(cases: list[dict]) -> list[dict]:
 # Summaries
 # --------------------------------------------------------------------------- #
 def summarize(rows: list[dict]) -> dict[str, Any]:
-    groups: dict[str, list[float]] = {}
+    groups: dict[str, list[dict]] = {}
     for row in rows:
         if "score" not in row:
             continue
         key = f"{row['target']}/{row['variant']}/{'perturbed' if row['perturbed'] else 'original'}"
-        groups.setdefault(key, []).append(row["score"])
+        groups.setdefault(key, []).append(row)
+
+    def mean(values):
+        values = [float(v) for v in values if v not in (None, "")]
+        return round(statistics.mean(values), 4) if values else None
+
     by_group = {
         key: {
-            "n": len(values),
-            "mean_score": round(statistics.mean(values), 4),
-            "pass_rate": round(sum(v >= 0.5 for v in values) / len(values), 4),
+            "n": len(rs),
+            "mean_score": mean(r["score"] for r in rs),
+            "pass_rate": round(sum(r["score"] >= 0.5 for r in rs) / len(rs), 4),
+            "mean_number_question": mean(r.get("number_question") for r in rs),
+            "mean_unsupported_numbers": mean(r.get("unsupported_numbers") for r in rs),
         }
-        for key, values in sorted(groups.items())
+        for key, rs in sorted(groups.items())
     }
 
-    scores = {row["case_id"]: row["score"] for row in rows if "score" in row}
-    pairs = [
-        (scores[cid.removesuffix(":perturbed")], scores[cid])
-        for cid in scores
-        if cid.endswith(":perturbed") and cid.removesuffix(":perturbed") in scores
-    ]
-    control = {
-        "pairs": len(pairs),
-        "mean_drop": round(statistics.mean(o - p for o, p in pairs), 4) if pairs else None,
-        "share_scored_lower": round(sum(p < o for o, p in pairs) / len(pairs), 4) if pairs else None,
-    }
+    by_id = {row["case_id"]: row for row in rows if "score" in row}
+    pairs = [(by_id[cid.removesuffix(":perturbed")], by_id[cid]) for cid in by_id
+             if cid.endswith(":perturbed") and cid.removesuffix(":perturbed") in by_id]
+
+    def control(field):
+        vals = [(o.get(field), p.get(field)) for o, p in pairs if o.get(field) is not None and p.get(field) is not None]
+        if not vals:
+            return None
+        return {"pairs": len(vals), "mean_drop": round(statistics.mean(float(o) - float(p) for o, p in vals), 4),
+                "share_scored_lower": round(sum(float(p) < float(o) for o, p in vals) / len(vals), 4)}
+
     errors = sum("error" in row for row in rows)
-    return {"by_group": by_group, "negative_control": control, "errors": errors}
+    return {"by_group": by_group,
+            "negative_control": control("score"),
+            "negative_control_number_question": control("number_question"),
+            "errors": errors}
 
 
 def agreement(labels_csv: Path, results_csv: Path) -> dict[str, Any]:
@@ -543,6 +597,11 @@ def main(argv: list[str] | None = None) -> None:
         counts[key] = counts.get(key, 0) + 1
     print(json.dumps({"reports": len(reports), "cases": counts, "skipped_no_model_text": skipped}, indent=2))
 
+    checks: dict[str, list[int]] = {}
+    for case in cases:
+        key = f"{case['target']}/{case['variant']}/{'perturbed' if case['perturbed'] else 'original'}"
+        checks.setdefault(key, []).append(len(unsupported_numbers(case["actual_output"], case["input"])))
+    print("mean numbers not found in input:", {k: round(sum(v) / len(v), 2) for k, v in sorted(checks.items())})
     if args.dry_run:
         print(f"Dry run: wrote {len(cases)} cases to {args.out_dir}. No Jev calls made.")
         return

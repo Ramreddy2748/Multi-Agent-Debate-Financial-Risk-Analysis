@@ -46,9 +46,9 @@ class BuildCasesTests(unittest.TestCase):
         self.assertEqual(sorted(c["target"] for c in cases), ["critic", "macro", "market"])
         self.assertEqual(skipped, {"market": 0, "macro": 0, "critic": 0})
 
-    def test_rag_context_is_not_in_input(self):
+    def test_critic_input_is_what_the_critic_saw(self):
         critic = next(c for c in jg.build_cases([_report()])[0] if c["target"] == "critic")
-        self.assertNotIn("should be dropped", critic["input"])
+        self.assertIn("should be dropped", critic["input"])  # RAG context was in the critic prompt
         self.assertIn("5.83", critic["input"])  # critic's own score is allowed evidence
 
     def test_market_rule_fallback_is_skipped_and_lora_text_is_a_control(self):
@@ -89,6 +89,18 @@ class PerturbTests(unittest.TestCase):
     def test_returns_none_when_no_grounded_number(self):
         case = {"case_id": "X", "input": "beta 1.31", "actual_output": "Risk looks elevated."}
         self.assertIsNone(jg.perturb(case))
+
+
+class NumberCheckTests(unittest.TestCase):
+    def test_rounding_percent_scale_dates_and_model_names_are_accepted(self):
+        inp = '{"vol": 0.42153, "score": 6.4, "date": "2026-09-30", "expected_vol_pct": 11.0}'
+        out = "Phi-4-mini says volatility 42.2% and 11.00% expected; score 6.40 as of 2026-09-30."
+        self.assertEqual(jg.unsupported_numbers(out, inp), [])
+
+    def test_invented_number_and_date_are_flagged(self):
+        inp = '{"score": 4.4, "date": "2026-09-30"}'
+        out = "Weights 0.45 give 4.4, rounded up to 4.6; data dated 2025-09-27."
+        self.assertEqual(jg.unsupported_numbers(out, inp), ["2025-09-27", "0.45", "4.6"])
 
 
 class SummaryTests(unittest.TestCase):
