@@ -1,0 +1,315 @@
+{
+  "generated_at": "2026-12-01T08:27:13.668464+00:00",
+  "label_scheme": "ff_30_40_30_v2",
+  "label_rule": "LOW <= 30th percentile < MODERATE <= 70th percentile < HIGH, of forward 60-day realized volatility among training companies on the same date",
+  "citations": [
+    "Fama, E. F., & French, K. R. (1993). Common risk factors in the returns on stocks and bonds. Journal of Financial Economics, 33(1), 3-56.",
+    "Ang, A., Hodrick, R. J., Xing, Y., & Zhang, X. (2006). The cross-section of volatility and expected returns. Journal of Finance, 61(1), 259-299.",
+    "Andersen, T. G., Bollerslev, T., Diebold, F. X., & Labys, P. (2003). Modeling and forecasting realized volatility. Econometrica, 71(2), 579-625."
+  ],
+  "holdout_fingerprint": "94f2aef15b1a15c1",
+  "results": [
+    {
+      "model": "Rule baseline",
+      "test_set": "test",
+      "n": 75,
+      "accuracy": 0.7067,
+      "macro_f1": 0.7104,
+      "pct_mae_points": 12.818,
+      "spearman": 0.8409,
+      "ci95": {
+        "accuracy": [
+          0.6,
+          0.8
+        ],
+        "macro_f1": [
+          0.6067,
+          0.8047
+        ],
+        "pct_mae_points": [
+          10.4622,
+          15.281
+        ],
+        "spearman": [
+          0.7361,
+          0.8976
+        ]
+      }
+    },
+    {
+      "model": "Past 60-day volatility",
+      "test_set": "test",
+      "n": 75,
+      "accuracy": 0.7333,
+      "macro_f1": 0.7337,
+      "pct_mae_points": 10.0869,
+      "spearman": 0.9005,
+      "ci95": {
+        "accuracy": [
+          0.6267,
+          0.84
+        ],
+        "macro_f1": [
+          0.6303,
+          0.831
+        ],
+        "pct_mae_points": [
+          8.3071,
+          12.0311
+        ],
+        "spearman": [
+          0.8378,
+          0.9356
+        ]
+      }
+    },
+    {
+      "model": "Always MODERATE",
+      "test_set": "test",
+      "n": 75,
+      "accuracy": 0.32,
+      "macro_f1": 0.1616,
+      "pct_mae_points": 26.9916,
+      "spearman": NaN,
+      "ci95": {}
+    },
+    {
+      "model": "Qwen 1.5B QLoRA",
+      "test_set": "test",
+      "n": 75,
+      "parse_rate": 1.0,
+      "trained_scheme": "v1",
+      "accuracy": 0.7333,
+      "macro_f1": 0.7292,
+      "pct_mae_points": 13.0416,
+      "spearman": 0.8891,
+      "ci95": {
+        "accuracy": [
+          0.64,
+          0.84
+        ],
+        "macro_f1": [
+          0.628,
+          0.8356
+        ],
+        "pct_mae_points": [
+          10.5969,
+          15.4995
+        ],
+        "spearman": [
+          0.8192,
+          0.9279
+        ]
+      }
+    },
+    {
+      "model": "Phi-4-mini QLoRA",
+      "test_set": "test",
+      "n": 75,
+      "parse_rate": 1.0,
+      "trained_scheme": "v1",
+      "accuracy": 0.76,
+      "macro_f1": 0.7599,
+      "pct_mae_points": 13.4665,
+      "spearman": 0.8868,
+      "ci95": {
+        "accuracy": [
+          0.6533,
+          0.8667
+        ],
+        "macro_f1": [
+          0.6553,
+          0.8543
+        ],
+        "pct_mae_points": [
+          11.1092,
+          15.8766
+        ],
+        "spearman": [
+          0.8131,
+          0.9308
+        ]
+      }
+    },
+    {
+      "model": "Mistral 7B QLoRA",
+      "test_set": "test",
+      "n": 74,
+      "parse_rate": 0.9866666666666667,
+      "trained_scheme": "v1",
+      "accuracy": 0.5946,
+      "macro_f1": 0.5611,
+      "pct_mae_points": 14.9042,
+      "spearman": 0.9236,
+      "ci95": {
+        "accuracy": [
+          0.4865,
+          0.7162
+        ],
+        "macro_f1": [
+          0.4476,
+          0.6711
+        ],
+        "pct_mae_points": [
+          12.2659,
+          17.7499
+        ],
+        "spearman": [
+          0.8684,
+          0.9521
+        ]
+      }
+    },
+    {
+      "model": "Rule baseline",
+      "test_set": "test_same_period",
+      "n": 225,
+      "accuracy": 0.6444,
+      "macro_f1": 0.652,
+      "pct_mae_points": 12.8433,
+      "spearman": 0.8371,
+      "ci95": {
+        "accuracy": [
+          0.5867,
+          0.7022
+        ],
+        "macro_f1": [
+          0.5939,
+          0.7093
+        ],
+        "pct_mae_points": [
+          11.5113,
+          14.1896
+        ],
+        "spearman": [
+          0.7909,
+          0.8719
+        ]
+      }
+    },
+    {
+      "model": "Past 60-day volatility",
+      "test_set": "test_same_period",
+      "n": 225,
+      "accuracy": 0.6533,
+      "macro_f1": 0.6618,
+      "pct_mae_points": 11.1155,
+      "spearman": 0.8772,
+      "ci95": {
+        "accuracy": [
+          0.5911,
+          0.7156
+        ],
+        "macro_f1": [
+          0.6001,
+          0.722
+        ],
+        "pct_mae_points": [
+          9.7771,
+          12.4175
+        ],
+        "spearman": [
+          0.8332,
+          0.9091
+        ]
+      }
+    },
+    {
+      "model": "Always MODERATE",
+      "test_set": "test_same_period",
+      "n": 225,
+      "accuracy": 0.3822,
+      "macro_f1": 0.1844,
+      "pct_mae_points": 25.4312,
+      "spearman": NaN,
+      "ci95": {}
+    },
+    {
+      "model": "Qwen 1.5B QLoRA",
+      "test_set": "test_same_period",
+      "n": 225,
+      "parse_rate": 1.0,
+      "trained_scheme": "v1",
+      "accuracy": 0.6489,
+      "macro_f1": 0.6458,
+      "pct_mae_points": 13.2585,
+      "spearman": 0.8575,
+      "ci95": {
+        "accuracy": [
+          0.5822,
+          0.7156
+        ],
+        "macro_f1": [
+          0.5822,
+          0.7058
+        ],
+        "pct_mae_points": [
+          11.6856,
+          14.9718
+        ],
+        "spearman": [
+          0.8082,
+          0.8926
+        ]
+      }
+    },
+    {
+      "model": "Phi-4-mini QLoRA",
+      "test_set": "test_same_period",
+      "n": 225,
+      "parse_rate": 1.0,
+      "trained_scheme": "v1",
+      "accuracy": 0.6578,
+      "macro_f1": 0.661,
+      "pct_mae_points": 12.0611,
+      "spearman": 0.863,
+      "ci95": {
+        "accuracy": [
+          0.5956,
+          0.7244
+        ],
+        "macro_f1": [
+          0.599,
+          0.7218
+        ],
+        "pct_mae_points": [
+          10.5524,
+          13.6974
+        ],
+        "spearman": [
+          0.8124,
+          0.9004
+        ]
+      }
+    },
+    {
+      "model": "Mistral 7B QLoRA",
+      "test_set": "test_same_period",
+      "n": 225,
+      "parse_rate": 1.0,
+      "trained_scheme": "v1",
+      "accuracy": 0.6711,
+      "macro_f1": 0.6747,
+      "pct_mae_points": 11.9729,
+      "spearman": 0.8819,
+      "ci95": {
+        "accuracy": [
+          0.6,
+          0.7333
+        ],
+        "macro_f1": [
+          0.6037,
+          0.7362
+        ],
+        "pct_mae_points": [
+          10.7917,
+          13.4663
+        ],
+        "spearman": [
+          0.843,
+          0.911
+        ]
+      }
+    }
+  ]
+}

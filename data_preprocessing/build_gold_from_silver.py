@@ -70,7 +70,8 @@ def rebuild_gold(silver_dir: Path, output_dir: Path, news_path: Path) -> pd.Data
     gold = gold.reset_index().rename(columns={"index": "ticker"})
     gold["ticker"] = gold["ticker"].astype(str).str.upper().str.strip()
     gold["sector"] = gold["ticker"].map(sectors).fillna("Unknown")
-    gold["as_of_date"] = pd.Timestamp.today().date().isoformat()
+    # The data date (newest price in Silver), not the day the rebuild ran.
+    gold["as_of_date"] = max(frame["date"].max() for frame in price_data.values()).date().isoformat()
     gold["batch"] = "silver_rebuild"
     gold = gold.drop_duplicates(subset=["ticker"], keep="last").sort_values("ticker")
 

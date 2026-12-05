@@ -3,106 +3,120 @@
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Financial Risk Console</title>
+    <title>Risk Console · Multi-agent stock risk</title>
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="./styles.css?v=3140-one-company">
+    <link rel="stylesheet" href="./styles.css?v=3240-bates-granger">
   </head>
-  <body>
+  <body class="trade-theme">
+    <header class="topnav">
+      <div class="brand">
+        <div class="mark" aria-hidden="true">FR</div>
+        <div>
+          <h1>Risk Console</h1>
+          <p>Multi-agent stock risk</p>
+        </div>
+      </div>
+
+      <label class="search-box">
+        <span class="sr-only">Search companies</span>
+        <input id="searchInput" type="search" placeholder="Search a company, ticker or sector" autocomplete="off">
+      </label>
+
+      <nav class="topnav-links" aria-label="Sections">
+        <a href="#chartSection">Overview</a>
+        <a href="#riskSection">Risk</a>
+        <a href="#agentsSection">Agents</a>
+        <a href="#researchSection">Research</a>
+      </nav>
+
+      <div class="actions">
+        <a id="jsonLink" class="icon-button" href="#" target="_blank" rel="noreferrer" title="Open JSON verdict" aria-label="Open JSON verdict">JSON</a>
+        <a id="pdfLink" class="icon-button primary-export" href="#" target="_blank" rel="noreferrer" title="Open PDF verdict" aria-label="Open PDF verdict">PDF</a>
+      </div>
+    </header>
+
     <div class="app-shell">
-      <aside class="sidebar">
-        <div class="brand">
-          <div class="mark" aria-hidden="true">FR</div>
-          <div>
-            <h1>Risk Console</h1>
-            <p>Multi-agent stock verdicts</p>
-          </div>
-        </div>
-
-        <label class="search-box">
-          <span>Search ticker or sector</span>
-          <input id="searchInput" type="search" placeholder="AAPL, Energy, HIGH">
-        </label>
-
-        <div class="segmented" role="group" aria-label="Risk filter">
-          <button class="active" data-filter="ALL">All</button>
-          <button data-filter="HIGH">High</button>
-          <button data-filter="MODERATE">Mod</button>
-          <button data-filter="LOW">Low</button>
-        </div>
-
-        <div class="summary-strip">
-          <div>
-            <span id="companyCount">0</span>
-            <small>Companies</small>
-          </div>
-          <div>
-            <span id="highCount">0</span>
-            <small>High risk</small>
-          </div>
-        </div>
-
-        <div id="tickerList" class="ticker-list" aria-label="Ticker list"></div>
-      </aside>
-
       <main class="workspace">
-        <header class="topbar">
-          <div>
-            <p class="eyebrow">Auditable stock risk application</p>
-            <h2 id="selectedTitle">Loading</h2>
+        <!-- Stock header: name, last close, change over the selected range -->
+        <section class="stock-head" id="chartSection">
+          <p id="stockSub" class="stock-sub">-</p>
+          <h2 id="selectedTitle">Loading</h2>
+          <div class="price-line">
+            <strong id="stockPrice">-</strong>
+            <span id="stockChange" class="price-change"></span>
           </div>
-          <div class="actions">
-            <a id="jsonLink" class="icon-button" href="#" target="_blank" rel="noreferrer" title="Open JSON verdict" aria-label="Open JSON verdict">JSON</a>
-            <a id="pdfLink" class="icon-button primary-export" href="#" target="_blank" rel="noreferrer" title="Open PDF verdict" aria-label="Open PDF verdict">PDF</a>
-          </div>
-        </header>
+          <span id="asOfDate" class="as-of">-</span>
+        </section>
 
-        <section class="decision-hero" aria-label="Investment decision summary">
-          <div class="decision-main">
-            <span id="recommendationBadge" class="recommendation-badge">Loading</span>
-            <h3 id="heroSummary">Preparing risk decision</h3>
-            <p id="heroRationale">The dashboard will summarize the project verdict, confidence, and evidence trail.</p>
-            <div class="hero-evidence">
-              <div>
-                <span>Risk drivers</span>
-                <ul id="heroDrivers"></ul>
-              </div>
-              <div>
-                <span>Offsets</span>
-                <ul id="heroOffsets"></ul>
-              </div>
-            </div>
+        <section class="chart-card" aria-label="Price chart">
+          <div class="chart-wrap">
+            <canvas id="priceChart" role="img" aria-label="Price chart"></canvas>
           </div>
-          <div class="risk-gauge" id="riskGauge" aria-hidden="true"></div>
-          <div class="decision-scorecard">
-            <div>
-              <span>Risk score</span>
-              <strong id="heroScore">-</strong>
-            </div>
-            <div>
-              <span>Confidence</span>
-              <strong id="heroConfidence">-</strong>
-            </div>
-            <div>
-              <span>Review state</span>
-              <strong id="heroReview">-</strong>
-            </div>
-            <div class="hero-learned" title="Same four agents, combined by the self-improving critic learned from realized outcomes">
-              <span>Raw → Self-improving</span>
-              <strong id="heroLearned">-</strong>
-              <small id="heroLearnedDelta"></small>
+          <div class="range-bar" id="rangeBar" role="group" aria-label="Chart range">
+            <button type="button" data-range="21">1M</button>
+            <button type="button" data-range="63">3M</button>
+            <button type="button" data-range="126">6M</button>
+            <button type="button" data-range="252" class="active">1Y</button>
+            <button type="button" data-range="0">All</button>
+            <span id="priceSubtitle" class="range-note">-</span>
+          </div>
+        </section>
+
+        <section class="trade-section" id="riskSection">
+          <h3 class="section-title">Risk summary</h3>
+          <div class="decision-hero" aria-label="Investment decision summary">
+            <div class="decision-main">
+              <h3 id="heroSummary">Preparing risk decision</h3>
+              <p id="heroRationale">The summary of the verdict, confidence and evidence will appear here.</p>
+              <div class="hero-evidence">
+                <div>
+                  <span>What raises the risk</span>
+                  <ul id="heroDrivers"></ul>
+                </div>
+                <div>
+                  <span>What lowers the risk</span>
+                  <ul id="heroOffsets"></ul>
+                </div>
+              </div>
             </div>
           </div>
         </section>
 
-        <section class="ask-panel" aria-label="Investment question">
+        <section class="trade-section">
+          <h3 class="section-title">Key stats</h3>
+          <div class="metrics-grid" aria-label="Risk metrics">
+            <div class="metric">
+              <span>Risk score</span>
+              <strong id="compositeRisk">-</strong>
+              <small id="riskLabel">-</small>
+            </div>
+            <div class="metric">
+              <span>Volatility (yearly)</span>
+              <strong id="volatility">-</strong>
+              <small>How much the price swings</small>
+            </div>
+            <div class="metric">
+              <span>Biggest drop</span>
+              <strong id="drawdown">-</strong>
+              <small>Largest fall from a high</small>
+            </div>
+            <div class="metric">
+              <span>Confidence</span>
+              <strong id="confidence">-</strong>
+              <small id="reviewFlag">-</small>
+            </div>
+          </div>
+        </section>
+
+        <section class="trade-section ask-panel" aria-label="Investment question">
           <div class="ask-copy">
-            <h3>Ask an investment question</h3>
-            <p>Get a decision-style answer grounded in risk score, specialist agents, confidence, and audit evidence.</p>
+            <h3 class="section-title">Ask about this stock</h3>
+            <p>Answers use the risk score, the four specialist agents and their evidence.</p>
           </div>
           <form id="askForm" class="ask-form">
-            <input id="askInput" type="search" placeholder='Ask: "Can I invest in Apple?" or "Should I buy AAPL?"'>
+            <input id="askInput" type="search" placeholder='Try "Can I invest in Apple?" or "Is NVDA risky?"'>
             <button id="askButton" type="submit">Ask</button>
           </form>
           <div id="advisorAnswer" class="advisor-answer">
@@ -110,61 +124,18 @@
             <p>This tool gives project-model risk guidance for research, not personal financial advice.</p>
           </div>
           <div id="feedbackPanel" class="feedback-panel" hidden>
-            <span>Improve this agent answer</span>
+            <span>Was this answer useful?</span>
             <button id="feedbackGoodButton" class="feedback-button" type="button">Good answer</button>
             <button id="feedbackReviewButton" class="feedback-button" type="button">Needs review</button>
             <small id="feedbackStatus"></small>
           </div>
-          <div class="ask-actions">
-            <button id="generateVerdictButton" class="secondary-action" type="button">Generate full agent verdict</button>
-            <button id="runDebateButton" class="secondary-action" type="button">Run debate review</button>
-            <button id="selfImprovingButton" class="secondary-action self-improving-action" type="button" title="Compare the current critic with the policy learned from realized outcomes">Self-improving view</button>
-            <button id="selfImprovingOverviewButton" class="secondary-action self-improving-action" type="button" title="Current vs self-improving for this company: today, and at past dates against what actually happened">Overall comparison</button>
-            <span id="artifactStatus" class="artifact-status">Audit package loading</span>
-          </div>
-        </section>
-
-        <section class="metrics-grid" aria-label="Risk metrics">
-          <div class="metric">
-            <span>Composite risk</span>
-            <strong id="compositeRisk">-</strong>
-            <small id="riskLabel">-</small>
-          </div>
-          <div class="metric">
-            <span>Annual volatility</span>
-            <strong id="volatility">-</strong>
-            <small>30/60 day context below</small>
-          </div>
-          <div class="metric">
-            <span>Drawdown</span>
-            <strong id="drawdown">-</strong>
-            <small>Max period drawdown</small>
-          </div>
-          <div class="metric">
-            <span>Confidence</span>
-            <strong id="confidence">-</strong>
-            <small id="reviewFlag">-</small>
-          </div>
         </section>
 
         <section class="content-grid">
-          <div class="panel price-panel">
-            <div class="panel-head">
-              <div>
-                <h3>Price And Risk Trace</h3>
-                <p id="priceSubtitle">Daily close with normalized sparkline</p>
-              </div>
-              <span id="asOfDate" class="status-pill">-</span>
-            </div>
-            <div class="chart-wrap">
-              <canvas id="priceChart" role="img" aria-label="Price chart"></canvas>
-            </div>
-          </div>
-
           <div class="panel verdict-panel">
             <div class="panel-head">
               <div>
-                <h3>Final Verdict</h3>
+                <h3>Final verdict</h3>
                 <p id="criticType">Critic output</p>
               </div>
               <span id="disagreementBadge" class="status-pill">-</span>
@@ -176,19 +147,19 @@
           <div id="selfImprovingPanel" class="panel wide self-improving-panel" hidden>
             <div class="panel-head">
               <div>
-                <h3>Current vs Self-improving</h3>
-                <p id="selfImprovingSubtitle">The same four agent outputs, combined by the current critic and by the policy learned from realized outcomes</p>
+                <h3>Old rule vs learned rule</h3>
+                <p id="selfImprovingSubtitle">The same four agent scores, combined by the current critic and by the self-improving critic</p>
               </div>
               <span id="selfImprovingBadge" class="status-pill">-</span>
             </div>
             <div id="selfImprovingBody"></div>
           </div>
 
-          <div class="panel wide">
+          <div class="panel wide" id="agentsSection">
             <div class="panel-head">
               <div>
-                <h3>Agent Scorecards</h3>
-                <p>Specialist and critic claims with evidence</p>
+                <h3>What each agent says</h3>
+                <p>Four specialist agents score the stock from 1 (low risk) to 10 (high risk); the critic combines them</p>
               </div>
             </div>
             <div id="agentGrid" class="agent-grid"></div>
@@ -197,30 +168,19 @@
           <div class="panel wide priority-panel">
             <div class="panel-head">
               <div>
-                <h3>Evidence Priority &amp; Freshness</h3>
-                <p>Highest-impact features and source freshness for this ticker</p>
+                <h3>Evidence priority &amp; freshness</h3>
+                <p>The facts that matter most for this stock, and how recent they are</p>
               </div>
               <span id="priorityFreshnessBadge" class="status-pill">-</span>
             </div>
             <div id="prioritySummary" class="priority-summary"></div>
           </div>
 
-          <div class="panel wide model-panel">
-            <div class="panel-head">
-              <div>
-                <h3>Model Training & Agent Models</h3>
-                <p>Which model powers each agent, with available training loss curves</p>
-              </div>
-            </div>
-            <div id="modelRegistry" class="model-registry"></div>
-            <div id="trainingCharts" class="training-charts"></div>
-          </div>
-
           <div class="panel wide">
             <div class="panel-head">
               <div>
-                <h3>Company Compare</h3>
-                <p>Compare two companies head-to-head</p>
+                <h3>Compare two companies</h3>
+                <p>Side by side risk for any two stocks</p>
               </div>
             </div>
             <form id="compareForm" class="compare-picker">
@@ -233,10 +193,23 @@
             <div id="compareGrid" class="compare-grid"></div>
           </div>
 
+          <h3 class="section-title research-title" id="researchSection">Research &amp; audit</h3>
+
+          <div class="panel wide model-panel">
+            <div class="panel-head">
+              <div>
+                <h3>Models behind each agent</h3>
+                <p>Which model powers each agent, with training loss curves where available</p>
+              </div>
+            </div>
+            <div id="modelRegistry" class="model-registry"></div>
+            <div id="trainingCharts" class="training-charts"></div>
+          </div>
+
           <div class="panel">
             <div class="panel-head">
               <div>
-                <h3>Policy A-H</h3>
+                <h3>Policy checks A–H</h3>
                 <p>Evidence trail</p>
               </div>
             </div>
@@ -247,7 +220,7 @@
             <div class="panel-head">
               <div>
                 <h3>Contradictions</h3>
-                <p>Debate/revision state</p>
+                <p>Debate and revision state</p>
               </div>
             </div>
             <div id="contradictions" class="contradiction-list"></div>
@@ -266,8 +239,8 @@
           <div class="panel report-panel">
             <div class="panel-head">
               <div>
-                <h3>Portfolio Reports</h3>
-                <p>Generated charts from the data pipeline and multi-LLM evaluations</p>
+                <h3>Portfolio reports</h3>
+                <p>Charts from the data pipeline and the model evaluations</p>
               </div>
             </div>
             <div id="reportTabs" class="report-tabs"></div>
@@ -275,6 +248,61 @@
           </div>
         </section>
       </main>
+
+      <aside class="sidebar">
+        <!-- Verdict card: the "order ticket" of this app -->
+        <div class="trade-card">
+          <div class="trade-card-head">
+            <span>Risk verdict</span>
+            <span id="recommendationBadge" class="recommendation-badge">Loading</span>
+          </div>
+          <div class="risk-gauge" id="riskGauge" aria-hidden="true"></div>
+          <div class="decision-scorecard">
+            <div>
+              <span>Risk score</span>
+              <strong id="heroScore">-</strong>
+            </div>
+            <div>
+              <span>Confidence</span>
+              <strong id="heroConfidence">-</strong>
+            </div>
+            <div>
+              <span>Review</span>
+              <strong id="heroReview">-</strong>
+            </div>
+            <div class="hero-learned" title="Same four agents, combined by the self-improving critic learned from real outcomes">
+              <span>Old rule → learned rule</span>
+              <strong id="heroLearned">-</strong>
+              <small id="heroLearnedDelta"></small>
+            </div>
+          </div>
+          <div class="ask-actions">
+            <button id="selfImprovingButton" class="primary-action self-improving-action" type="button" title="Compare the old rule with the rule learned from real outcomes">Why this score?</button>
+            <button id="selfImprovingOverviewButton" class="secondary-action self-improving-action" type="button" title="Old rule vs learned rule for this company: today, and at past dates against what actually happened">Track record</button>
+            <button id="generateVerdictButton" class="secondary-action" type="button">Run full analysis</button>
+            <button id="runDebateButton" class="secondary-action" type="button">Run debate review</button>
+          </div>
+          <span id="artifactStatus" class="artifact-status">Audit package loading</span>
+          <p class="trade-disclaimer">Research tool from a course project. Not financial advice.</p>
+        </div>
+
+        <div class="watchlist">
+          <div class="watchlist-head">
+            <h3>Companies</h3>
+            <div class="summary-strip">
+              <div><span id="companyCount">0</span><small>total</small></div>
+              <div><span id="highCount">0</span><small>high risk</small></div>
+            </div>
+          </div>
+          <div class="segmented" role="group" aria-label="Risk filter">
+            <button class="active" data-filter="ALL">All</button>
+            <button data-filter="HIGH">High</button>
+            <button data-filter="MODERATE">Moderate</button>
+            <button data-filter="LOW">Low</button>
+          </div>
+          <div id="tickerList" class="ticker-list" aria-label="Ticker list"></div>
+        </div>
+      </aside>
     </div>
 
     <div id="lightbox" class="lightbox" hidden>
@@ -291,6 +319,6 @@
     </template>
 
     <script src="./vendor/chart.umd.min.js"></script>
-    <script src="./app.js?v=3140-one-company"></script>
+    <script src="./app.js?v=3240-bates-granger"></script>
   </body>
 </html>

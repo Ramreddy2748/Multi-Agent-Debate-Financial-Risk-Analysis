@@ -77,7 +77,8 @@ class AgentContractTests(unittest.TestCase):
             {"agent": "Macro-Economic Agent", "risk_score": 8.0, "risk_label": "HIGH", "confidence": 0.8},
         ]
         result = _weighted_critic(outputs)
-        self.assertEqual(result["final_risk_score"], 8.0)
+        # Missing sentiment is dropped and the other weights renormalized: all three are 8.0.
+        self.assertEqual(result["weighted_average"], 8.0)
         self.assertEqual(result["final_risk_label"], "HIGH")
         self.assertEqual(result["excluded_agents"], ["Sentiment Agent"])
         self.assertTrue(result["weights_renormalized"])
@@ -238,7 +239,7 @@ class AgentContractTests(unittest.TestCase):
 
     def test_freshness_mismatch_forces_human_review(self):
         outputs = [
-            {"agent": "Fundamental Agent", "risk_score": 5.0, "risk_label": "MODERATE", "confidence": 0.7, "as_of_date": "2025-09-27"},
+            {"agent": "Fundamental Agent", "risk_score": 5.0, "risk_label": "MODERATE", "confidence": 0.7, "as_of_date": "2023-12-31"},  # missed annual filing (> 15 months)
             {"agent": "Market + Volatility Agent", "risk_score": 5.0, "risk_label": "MODERATE", "confidence": 0.7, "as_of_date": "2026-10-30"},
             {"agent": "Sentiment Agent", "risk_score": 5.0, "risk_label": "MODERATE", "confidence": 0.7},
             {"agent": "Macro-Economic Agent", "risk_score": 5.0, "risk_label": "MODERATE", "confidence": 0.7, "as_of_date": "2026-09-30"},

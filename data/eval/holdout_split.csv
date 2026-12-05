@@ -1,0 +1,520 @@
+ticker,sector,market_label,split
+A,Healthcare,LOW,test
+AAPL,Technology,LOW,train
+ABBV,Healthcare,LOW,train
+ABNB,Consumer Cyclical,LOW,test
+ABT,Healthcare,LOW,train
+ACGL,Financial Services,LOW,train
+ACN,Technology,LOW,train
+ADBE,Technology,LOW,train
+ADI,Technology,LOW,train
+ADM,Consumer Defensive,LOW,val
+ADP,Technology,LOW,train
+ADSK,Technology,LOW,train
+AEE,Utilities,LOW,train
+AEP,Utilities,LOW,train
+AES,Utilities,MODERATE,train
+AFL,Financial Services,LOW,train
+AIG,Financial Services,LOW,test
+AIZ,Financial Services,LOW,train
+AJG,Financial Services,LOW,train
+AKAM,Technology,LOW,val
+ALB,Basic Materials,MODERATE,train
+ALGN,Healthcare,LOW,train
+ALL,Financial Services,LOW,train
+ALLE,Industrials,LOW,train
+AMAT,Technology,MODERATE,train
+AMCR,Consumer Cyclical,LOW,train
+AMD,Technology,MODERATE,train
+AME,Industrials,LOW,train
+AMGN,Healthcare,LOW,train
+AMP,Financial Services,LOW,train
+AMT,Real Estate,LOW,train
+AMZN,Consumer Cyclical,LOW,train
+ANET,Technology,MODERATE,test
+AON,Financial Services,LOW,train
+AOS,Industrials,LOW,train
+APA,Energy,MODERATE,train
+APD,Basic Materials,LOW,train
+APH,Technology,LOW,test
+APO,Financial Services,LOW,train
+APP,Communication Services,HIGH,val
+APTV,Consumer Cyclical,LOW,train
+ARE,Real Estate,LOW,train
+ARES,Financial Services,LOW,train
+ARM,Technology,MODERATE,train
+ASML,Technology,LOW,train
+ATO,Utilities,LOW,val
+AVB,Real Estate,LOW,train
+AVGO,Technology,MODERATE,train
+AVY,Consumer Cyclical,LOW,train
+AWK,Utilities,LOW,train
+AXON,Industrials,MODERATE,train
+AXP,Financial Services,LOW,train
+AZN,Healthcare,LOW,test
+AZO,Consumer Cyclical,LOW,train
+BA,Industrials,LOW,train
+BAC,Financial Services,LOW,val
+BALL,Consumer Cyclical,LOW,train
+BAX,Healthcare,LOW,train
+BBY,Consumer Cyclical,LOW,train
+BDX,Healthcare,LOW,train
+BE,Industrials,HIGH,train
+BEN,Financial Services,LOW,train
+BF-B,Consumer Defensive,LOW,train
+BG,Consumer Defensive,LOW,train
+BIIB,Healthcare,LOW,train
+BKNG,Consumer Cyclical,LOW,train
+BKR,Energy,LOW,train
+BLDR,Industrials,MODERATE,val
+BLK,Financial Services,LOW,train
+BMY,Healthcare,LOW,test
+BNY,Financial Services,LOW,val
+BR,Technology,LOW,train
+BRK-B,Financial Services,LOW,train
+BRO,Financial Services,LOW,train
+BSX,Healthcare,LOW,train
+BX,Financial Services,LOW,train
+BXP,Real Estate,LOW,test
+C,Financial Services,LOW,val
+CAG,Consumer Defensive,LOW,train
+CAH,Healthcare,LOW,test
+CARR,Industrials,LOW,test
+CASY,Consumer Cyclical,LOW,train
+CAT,Industrials,LOW,train
+CB,Financial Services,LOW,train
+CBOE,Financial Services,LOW,train
+CBRE,Real Estate,LOW,train
+CCI,Real Estate,LOW,train
+CCL,Consumer Cyclical,MODERATE,train
+CDNS,Technology,LOW,train
+CDW,Technology,LOW,train
+CEG,Utilities,MODERATE,val
+CF,Basic Materials,LOW,train
+CFG,Financial Services,LOW,train
+CHD,Consumer Defensive,LOW,train
+CHRW,Industrials,LOW,val
+CHTR,Communication Services,LOW,train
+CI,Healthcare,LOW,train
+CIEN,Technology,HIGH,val
+CINF,Financial Services,LOW,train
+CL,Consumer Defensive,LOW,val
+CLX,Consumer Defensive,LOW,train
+CMCSA,Communication Services,LOW,val
+CME,Financial Services,LOW,train
+CMG,Consumer Cyclical,LOW,train
+CMI,Industrials,LOW,train
+CMS,Utilities,LOW,train
+CNC,Healthcare,MODERATE,train
+CNP,Utilities,LOW,train
+COF,Financial Services,LOW,train
+COHR,Technology,HIGH,test
+COIN,Financial Services,HIGH,val
+COO,Healthcare,LOW,train
+COP,Energy,LOW,train
+COR,Healthcare,LOW,train
+COST,Consumer Defensive,LOW,train
+CPAY,Technology,LOW,train
+CPB,Consumer Defensive,LOW,train
+CPRT,Industrials,LOW,val
+CPT,Real Estate,LOW,train
+CRH,Basic Materials,LOW,train
+CRL,Healthcare,MODERATE,test
+CRM,Technology,MODERATE,train
+CRWD,Technology,MODERATE,train
+CSCO,Technology,LOW,train
+CSGP,Real Estate,LOW,train
+CSX,Industrials,LOW,train
+CTAS,Industrials,LOW,train
+CTRA,Energy,LOW,train
+CTSH,Technology,LOW,val
+CTVA,Basic Materials,LOW,train
+CVNA,Consumer Cyclical,MODERATE,train
+CVS,Healthcare,LOW,train
+CVX,Energy,LOW,val
+D,Utilities,LOW,train
+DAL,Industrials,LOW,test
+DASH,Consumer Cyclical,MODERATE,train
+DD,Basic Materials,LOW,train
+DDOG,Technology,MODERATE,train
+DE,Industrials,LOW,train
+DECK,Consumer Cyclical,LOW,train
+DELL,Technology,MODERATE,val
+DG,Consumer Defensive,LOW,test
+DGX,Healthcare,LOW,val
+DHI,Consumer Cyclical,LOW,train
+DHR,Healthcare,LOW,train
+DIS,Communication Services,LOW,train
+DLR,Real Estate,LOW,train
+DLTR,Consumer Defensive,LOW,val
+DOC,Real Estate,LOW,train
+DOV,Industrials,LOW,train
+DOW,Basic Materials,MODERATE,test
+DPZ,Consumer Cyclical,LOW,test
+DRI,Consumer Cyclical,LOW,train
+DTE,Utilities,LOW,val
+DUK,Utilities,LOW,train
+DVA,Healthcare,LOW,test
+DVN,Energy,LOW,train
+DXCM,Healthcare,LOW,test
+EA,Communication Services,LOW,train
+EBAY,Consumer Cyclical,LOW,test
+ECHO,Communication Services,MODERATE,val
+ECL,Basic Materials,LOW,train
+ED,Utilities,LOW,train
+EFX,Industrials,LOW,test
+EG,Financial Services,LOW,train
+EIX,Utilities,LOW,train
+EL,Consumer Defensive,MODERATE,train
+ELV,Healthcare,LOW,train
+EME,Industrials,LOW,test
+EMR,Industrials,LOW,train
+EOG,Energy,LOW,train
+EQIX,Real Estate,LOW,train
+EQT,Energy,LOW,test
+ERIE,Financial Services,LOW,train
+ES,Utilities,LOW,train
+ESS,Real Estate,LOW,train
+ETN,Industrials,LOW,test
+ETR,Utilities,LOW,val
+EVRG,Utilities,LOW,train
+EW,Healthcare,LOW,train
+EXC,Utilities,LOW,train
+EXE,Energy,LOW,val
+EXPD,Industrials,LOW,train
+EXPE,Consumer Cyclical,MODERATE,train
+EXR,Real Estate,LOW,test
+F,Consumer Cyclical,LOW,train
+FANG,Energy,LOW,train
+FAST,Industrials,LOW,train
+FCX,Basic Materials,MODERATE,val
+FDS,Financial Services,MODERATE,train
+FDX,Industrials,LOW,train
+FDXF,Industrials,MODERATE,train
+FE,Utilities,LOW,train
+FERG,Industrials,LOW,train
+FFIV,Technology,LOW,test
+FICO,Technology,MODERATE,train
+FIS,Technology,LOW,train
+FISV,Unknown,LOW,test
+FITB,Financial Services,LOW,train
+FIX,Industrials,MODERATE,train
+FLEX,Technology,MODERATE,test
+FOX,Communication Services,LOW,train
+FOXA,Communication Services,LOW,train
+FRT,Real Estate,LOW,train
+FSLR,Technology,MODERATE,train
+FTNT,Technology,LOW,train
+FTV,Technology,LOW,train
+GD,Industrials,LOW,val
+GDDY,Technology,MODERATE,train
+GE,Industrials,LOW,val
+GEHC,Healthcare,LOW,train
+GEN,Technology,LOW,train
+GEV,Industrials,MODERATE,train
+GILD,Healthcare,LOW,train
+GIS,Consumer Defensive,LOW,train
+GL,Financial Services,LOW,test
+GLW,Technology,HIGH,train
+GM,Consumer Cyclical,LOW,train
+GNRC,Industrials,MODERATE,test
+GOOG,Communication Services,LOW,train
+GOOGL,Communication Services,LOW,train
+GPC,Consumer Cyclical,LOW,train
+GPN,Industrials,LOW,train
+GRMN,Technology,LOW,test
+GS,Financial Services,LOW,train
+GWW,Industrials,LOW,train
+HAL,Energy,LOW,test
+HAS,Consumer Cyclical,LOW,train
+HBAN,Financial Services,LOW,train
+HCA,Healthcare,LOW,train
+HD,Consumer Cyclical,LOW,val
+HIG,Financial Services,LOW,train
+HII,Industrials,LOW,test
+HLT,Consumer Cyclical,LOW,train
+HON,Industrials,LOW,train
+HONA,Industrials,MODERATE,val
+HOOD,Financial Services,HIGH,train
+HPE,Technology,MODERATE,val
+HPQ,Technology,MODERATE,train
+HRL,Consumer Defensive,LOW,train
+HSIC,Healthcare,LOW,test
+HST,Real Estate,LOW,train
+HSY,Consumer Defensive,LOW,train
+HUBB,Industrials,LOW,train
+HUM,Healthcare,LOW,train
+HWM,Industrials,LOW,train
+IBKR,Financial Services,LOW,test
+IBM,Technology,LOW,train
+ICE,Financial Services,LOW,train
+IDXX,Healthcare,LOW,train
+IEX,Industrials,LOW,train
+IFF,Basic Materials,LOW,val
+ILMN,Healthcare,MODERATE,val
+INCY,Healthcare,LOW,val
+INTC,Technology,HIGH,train
+INTU,Technology,MODERATE,train
+INVH,Real Estate,LOW,val
+IP,Consumer Cyclical,MODERATE,test
+IQV,Healthcare,LOW,test
+IR,Industrials,LOW,train
+IRM,Real Estate,LOW,train
+ISRG,Healthcare,LOW,train
+IT,Technology,MODERATE,test
+ITW,Industrials,LOW,train
+IVZ,Financial Services,LOW,train
+J,Industrials,LOW,val
+JBHT,Industrials,LOW,train
+JBL,Technology,MODERATE,train
+JCI,Industrials,LOW,train
+JKHY,Technology,LOW,train
+JNJ,Healthcare,LOW,train
+JPM,Financial Services,LOW,train
+KDP,Consumer Defensive,LOW,train
+KEY,Financial Services,LOW,train
+KEYS,Technology,LOW,train
+KHC,Consumer Defensive,LOW,train
+KIM,Real Estate,LOW,train
+KKR,Financial Services,LOW,val
+KLAC,Technology,MODERATE,train
+KMB,Consumer Defensive,LOW,val
+KMI,Energy,LOW,train
+KO,Consumer Defensive,LOW,train
+KR,Consumer Defensive,LOW,train
+KVUE,Consumer Defensive,LOW,val
+L,Financial Services,LOW,train
+LDOS,Technology,LOW,train
+LEN,Consumer Cyclical,LOW,train
+LH,Healthcare,LOW,train
+LHX,Industrials,LOW,val
+LII,Industrials,LOW,train
+LIN,Basic Materials,LOW,val
+LITE,Technology,HIGH,train
+LLY,Healthcare,LOW,train
+LMT,Industrials,LOW,val
+LNT,Utilities,LOW,train
+LOW,Consumer Cyclical,LOW,train
+LRCX,Technology,MODERATE,val
+LULU,Consumer Cyclical,LOW,train
+LUV,Industrials,LOW,train
+LVS,Consumer Cyclical,LOW,val
+LYB,Basic Materials,MODERATE,train
+LYV,Communication Services,LOW,val
+MA,Financial Services,LOW,train
+MAA,Real Estate,LOW,train
+MAR,Consumer Cyclical,LOW,test
+MAS,Industrials,LOW,train
+MCD,Consumer Cyclical,LOW,test
+MCHP,Technology,MODERATE,test
+MCK,Healthcare,LOW,train
+MCO,Financial Services,LOW,val
+MDLZ,Consumer Defensive,LOW,train
+MDT,Healthcare,LOW,train
+MET,Financial Services,LOW,test
+META,Communication Services,LOW,train
+MGM,Consumer Cyclical,LOW,train
+MKC,Consumer Defensive,LOW,train
+MLM,Basic Materials,LOW,test
+MMM,Industrials,LOW,test
+MNST,Consumer Defensive,LOW,test
+MO,Consumer Defensive,LOW,train
+MOS,Basic Materials,MODERATE,train
+MPC,Energy,LOW,train
+MPWR,Technology,MODERATE,train
+MRK,Healthcare,LOW,train
+MRNA,Healthcare,HIGH,train
+MRSH,Financial Services,LOW,test
+MRVL,Technology,MODERATE,train
+MS,Financial Services,LOW,val
+MSCI,Financial Services,LOW,train
+MSFT,Technology,LOW,train
+MSI,Technology,LOW,val
+MSTR,Technology,HIGH,train
+MTB,Financial Services,LOW,test
+MTCH,Communication Services,LOW,test
+MTD,Healthcare,LOW,train
+MU,Technology,HIGH,test
+NCLH,Consumer Cyclical,MODERATE,train
+NDAQ,Financial Services,LOW,val
+NDSN,Industrials,LOW,train
+NEE,Utilities,LOW,test
+NEM,Basic Materials,MODERATE,train
+NFLX,Communication Services,LOW,test
+NI,Utilities,LOW,train
+NKE,Consumer Cyclical,LOW,train
+NOC,Industrials,LOW,train
+NOW,Technology,MODERATE,train
+NRG,Utilities,MODERATE,train
+NSC,Industrials,LOW,train
+NTAP,Technology,LOW,train
+NTRS,Financial Services,LOW,val
+NUE,Basic Materials,LOW,train
+NVDA,Technology,LOW,train
+NVR,Consumer Cyclical,LOW,val
+NWS,Communication Services,LOW,train
+NWSA,Communication Services,LOW,train
+NXPI,Technology,MODERATE,train
+O,Real Estate,LOW,test
+ODFL,Industrials,LOW,train
+OKE,Energy,LOW,train
+OMC,Communication Services,LOW,test
+ON,Technology,MODERATE,train
+ORCL,Technology,MODERATE,train
+ORLY,Consumer Cyclical,LOW,val
+OTIS,Industrials,LOW,train
+OXY,Energy,LOW,val
+P,Technology,MODERATE,test
+PANW,Technology,MODERATE,train
+PAYX,Technology,LOW,train
+PCAR,Industrials,LOW,val
+PCG,Utilities,LOW,train
+PDD,Consumer Cyclical,LOW,train
+PEG,Utilities,LOW,train
+PEP,Consumer Defensive,LOW,train
+PFE,Healthcare,LOW,val
+PFG,Financial Services,LOW,train
+PG,Consumer Defensive,LOW,test
+PGR,Financial Services,LOW,train
+PH,Industrials,LOW,train
+PHM,Consumer Cyclical,LOW,val
+PKG,Consumer Cyclical,LOW,train
+PLD,Real Estate,LOW,train
+PLTR,Technology,MODERATE,val
+PM,Consumer Defensive,LOW,train
+PNC,Financial Services,LOW,train
+PNR,Industrials,LOW,val
+PNW,Utilities,LOW,test
+PODD,Healthcare,LOW,val
+PPG,Basic Materials,LOW,train
+PPL,Utilities,LOW,train
+PRU,Financial Services,LOW,test
+PSA,Real Estate,LOW,val
+PSKY,Communication Services,MODERATE,train
+PSX,Energy,LOW,train
+PTC,Technology,LOW,train
+PWR,Industrials,LOW,train
+PYPL,Financial Services,LOW,val
+Q,Technology,MODERATE,train
+QCOM,Technology,MODERATE,test
+RCL,Consumer Cyclical,MODERATE,val
+RDDT,Communication Services,MODERATE,test
+REG,Real Estate,LOW,val
+REGN,Healthcare,LOW,train
+RF,Financial Services,LOW,train
+RJF,Financial Services,LOW,train
+RL,Consumer Cyclical,LOW,train
+RMD,Healthcare,LOW,train
+ROK,Industrials,LOW,train
+ROL,Consumer Cyclical,LOW,train
+ROP,Technology,LOW,test
+ROST,Consumer Cyclical,LOW,train
+RSG,Industrials,LOW,train
+RTX,Industrials,LOW,test
+RVTY,Healthcare,LOW,train
+SBAC,Real Estate,LOW,val
+SBUX,Consumer Cyclical,LOW,train
+SCHW,Financial Services,LOW,test
+SHOP,Technology,MODERATE,train
+SHW,Basic Materials,LOW,train
+SJM,Consumer Defensive,LOW,train
+SLB,Energy,LOW,test
+SMCI,Technology,HIGH,train
+SNA,Industrials,LOW,val
+SNDK,Technology,HIGH,train
+SNPS,Technology,MODERATE,val
+SO,Utilities,LOW,test
+SOLV,Healthcare,LOW,val
+SPG,Real Estate,LOW,train
+SPGI,Financial Services,LOW,val
+SRE,Utilities,LOW,val
+STE,Healthcare,LOW,val
+STLD,Basic Materials,LOW,test
+STT,Financial Services,LOW,train
+STX,Technology,HIGH,train
+STZ,Consumer Defensive,LOW,test
+SW,Consumer Cyclical,MODERATE,train
+SWK,Industrials,LOW,train
+SWKS,Technology,MODERATE,val
+SYF,Financial Services,LOW,test
+SYK,Healthcare,LOW,train
+SYY,Consumer Defensive,LOW,train
+T,Communication Services,LOW,val
+TDG,Industrials,LOW,train
+TDY,Technology,LOW,val
+TEAM,Technology,MODERATE,train
+TECH,Healthcare,MODERATE,train
+TEL,Technology,LOW,val
+TER,Technology,HIGH,train
+TFC,Financial Services,LOW,train
+TGT,Consumer Defensive,LOW,test
+TJX,Consumer Cyclical,LOW,test
+TKO,Communication Services,LOW,train
+TMO,Healthcare,LOW,train
+TMUS,Communication Services,LOW,train
+TPL,Energy,MODERATE,train
+TPR,Consumer Cyclical,LOW,test
+TRGP,Energy,LOW,train
+TRI,Industrials,LOW,train
+TRMB,Technology,LOW,val
+TROW,Financial Services,LOW,train
+TRV,Financial Services,LOW,train
+TSCO,Consumer Cyclical,LOW,train
+TSLA,Consumer Cyclical,MODERATE,val
+TSN,Consumer Defensive,LOW,train
+TT,Industrials,LOW,test
+TTWO,Communication Services,LOW,train
+TXN,Technology,LOW,test
+TXT,Industrials,LOW,train
+TYL,Technology,LOW,test
+UAL,Industrials,MODERATE,train
+UBER,Technology,LOW,train
+UDR,Real Estate,LOW,train
+UHS,Healthcare,LOW,train
+ULTA,Consumer Cyclical,LOW,val
+UNH,Healthcare,LOW,val
+UNP,Industrials,LOW,train
+UPS,Industrials,LOW,train
+URI,Industrials,LOW,train
+USB,Financial Services,LOW,train
+V,Financial Services,LOW,train
+VEEV,Healthcare,LOW,train
+VICI,Real Estate,LOW,train
+VLO,Energy,LOW,train
+VLTO,Industrials,LOW,train
+VMC,Basic Materials,LOW,train
+VMRK,Real Estate,LOW,test
+VRSK,Industrials,LOW,train
+VRSN,Technology,LOW,train
+VRT,Industrials,MODERATE,train
+VRTX,Healthcare,LOW,train
+VST,Utilities,MODERATE,test
+VTR,Real Estate,LOW,val
+VTRS,Healthcare,LOW,val
+VZ,Communication Services,LOW,train
+WAB,Industrials,LOW,train
+WAT,Healthcare,LOW,train
+WBD,Communication Services,LOW,train
+WDAY,Technology,MODERATE,train
+WDC,Technology,HIGH,val
+WEC,Utilities,LOW,train
+WELL,Real Estate,LOW,train
+WFC,Financial Services,LOW,train
+WM,Industrials,LOW,test
+WMB,Energy,LOW,train
+WMT,Consumer Defensive,LOW,train
+WRB,Financial Services,LOW,test
+WSM,Consumer Cyclical,LOW,train
+WST,Healthcare,LOW,val
+WTW,Financial Services,LOW,train
+WY,Real Estate,LOW,train
+WYNN,Consumer Cyclical,LOW,val
+XEL,Utilities,LOW,test
+XOM,Energy,LOW,train
+XYL,Industrials,LOW,train
+XYZ,Technology,MODERATE,train
+YUM,Consumer Cyclical,LOW,train
+ZBH,Healthcare,LOW,train
+ZBRA,Technology,LOW,train
+ZS,Technology,MODERATE,train
+ZTS,Healthcare,LOW,train

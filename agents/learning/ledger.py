@@ -44,6 +44,12 @@ LEDGER_PATH = LEARNING_DIR / "ledger.csv"
 UNIVERSE_PATH = PROJECT_ROOT / "data" / "gold" / "ticker_universe.csv"
 
 LEARN_DATES = ("2026-01-15", "2026-02-13", "2026-03-16", "2026-04-09")
+# Walk-forward evaluation: about every two weeks from the first date with news coverage
+# (news starts Dec 2025) to the last date whose 60-trading-day outcome is in the price data
+# (silver prices end 2026-10-02, so 2026-07-09 is the last date with a full forward window).
+WALK_FORWARD_DATES = ("2026-01-15", "2026-01-29", "2026-02-13", "2026-02-26", "2026-03-16", "2026-03-30",
+                      "2026-04-09", "2026-04-23", "2026-05-07", "2026-05-21", "2026-06-04", "2026-06-18",
+                      "2026-07-09")
 TEST_DATE = "2026-07-09"
 HORIZON_DAYS = 60
 MAX_STALE_DAYS = 7
@@ -200,7 +206,11 @@ def _universe_meta() -> dict[str, dict[str, str]]:
         return {row["ticker"].upper(): row for row in csv.DictReader(handle)}
 
 
-def build(dates: list[str], tickers: list[str] | None = None, path: Path = LEDGER_PATH) -> int:
+def build(dates: list[str], tickers: list[str] | None = None, path: Path = LEDGER_PATH,
+          walk_forward: bool = False) -> int:
+    """Append ledger rows. ``walk_forward`` writes to a separate ledger for the walk-forward
+    evaluation (agents/learning/walk_forward.py), where every date is both a test date and,
+    once its outcome is known, a learning date; the fixed-test overlap guard does not apply."""
     from agents.evaluation.holdout import load_split
     from agents.market.prompt import load_universe
 
@@ -218,7 +228,7 @@ def build(dates: list[str], tickers: list[str] | None = None, path: Path = LEDGE
         for as_of in dates:
             outcomes = outcomes_for(as_of, universe)
             ends = sorted(o["window_end"] for o in outcomes.values())
-            purpose = "report" if as_of == TEST_DATE else "learn"
+            purpose = "walk_forward" if walk_forward else ("report" if as_of == TEST_DATE else "learn")
             if purpose == "learn" and ends and ends[len(ends) // 2] >= TEST_DATE:
                 raise SystemExit(f"{as_of}: forward window ends {ends[len(ends) // 2]}, overlapping the test period")
             wanted = sorted(outcomes) if not tickers else [t.upper() for t in tickers if t.upper() in outcomes]
@@ -250,8 +260,12 @@ def main() -> None:
     parser.add_argument("--dates", nargs="+", default=list(LEARN_DATES) + [TEST_DATE])
     parser.add_argument("--tickers", nargs="*")
     parser.add_argument("--ledger", type=Path, default=LEDGER_PATH)
+    parser.add_argument("--walk-forward", action="store_true",
+                        help="separate ledger for the walk-forward evaluation (no fixed-test overlap guard)")
     args = parser.parse_args()
-    count = build(args.dates, args.tickers, args.ledger)
+    if args.walk_forward and args.ledger == LEDGER_PATH:
+        raise SystemExit("--walk-forward needs its own --ledger, e.g. data/learning/ledger_walkforward.csv")
+    count = build(args.dates, args.tickers, args.ledger, walk_forward=args.walk_forward)
     print(f"wrote {count} ledger rows to {args.ledger}")
 
 

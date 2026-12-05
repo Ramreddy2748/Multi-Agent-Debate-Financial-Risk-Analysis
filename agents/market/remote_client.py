@@ -39,12 +39,13 @@ def extract_json(text: str) -> dict[str, Any] | None:
             parsed, _ = decoder.raw_decode(text[index:])
         except json.JSONDecodeError:
             continue
-        if isinstance(parsed, dict):
+        if isinstance(parsed, dict) and ("market_risk_score" in parsed or "risk_score" in parsed):
             found = parsed
     if found is None:
         # The merged fp16 model sometimes keeps writing extra keys after the two it was
-        # trained on and is cut off by the token budget, leaving unclosed JSON. The
-        # answer fields come first, so read them directly.
+        # trained on and is cut off by the token budget, leaving the outer JSON unclosed
+        # (only nested objects such as "features" parse). The answer fields come first,
+        # so read them directly.
         import re
 
         score = re.search(r'"market_risk_score"\s*:\s*(-?\d+(?:\.\d+)?)', text)

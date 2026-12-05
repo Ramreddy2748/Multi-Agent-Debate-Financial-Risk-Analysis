@@ -63,6 +63,93 @@ def create_fundamental_text(row: dict[str, Any]) -> str:
     )
 
 
+# ── outcome-trained model (text format "ratios_v2") ─────────────────────────
+# The SEC silver files store long_term_debt / revenue / revenue_alt in raw dollars and
+# every *_usd_m column in USD millions. The first FinBERT was trained on text where
+# debt was in millions and revenue "unknown", but served text with raw dollars, a
+# million-fold mismatch (docs 27.16). The v2 text is built only from normalize_sec_row,
+# for both training and serving, and states ratios rather than raw magnitudes.
+META_FILE = "fundamental_meta.json"
+TEXT_FORMAT_V2 = "ratios_v2"
+RAW_DOLLAR_FIELDS = ("long_term_debt", "revenue", "revenue_alt")
+MILLION_FIELDS = ("cash_usd_m", "net_income_usd_m", "operating_income_usd_m", "stockholders_equity_usd_m",
+                  "total_assets_usd_m", "total_liabilities_usd_m")
+# Expected realized-risk percentile of each class (centre of its 30/40/30 band).
+CLASS_PERCENTILE = {"LOW": 0.15, "MODERATE": 0.50, "HIGH": 0.85}
+
+
+def _maybe(value: Any) -> float | None:
+    number = safe_float(value, float("nan"))
+    return None if math.isnan(number) else number
+
+
+def normalize_sec_row(row: dict[str, Any]) -> dict[str, float | None]:
+    """All money fields in USD millions (raw-dollar fields divided by 1e6)."""
+    out: dict[str, float | None] = {}
+    for field in MILLION_FIELDS:
+        out[field] = _maybe(row.get(field))
+    for field in RAW_DOLLAR_FIELDS:
+        value = _maybe(row.get(field))
+        # >= 1e6 can only be raw dollars: no S&P 500 company has $1 trillion of debt or revenue.
+        out[field] = value / 1e6 if value is not None and abs(value) >= 1e6 else value
+    out["revenue_m"] = out["revenue"] if out["revenue"] else out["revenue_alt"]
+    return out
+
+
+def filing_age_years(row: dict[str, Any], as_of: str | None) -> float | None:
+    from datetime import date
+
+    end = str(row.get("end_date") or row.get("filed") or "")[:10]
+    ref = str(as_of or date.today().isoformat())[:10]
+    try:
+        return round((date.fromisoformat(ref) - date.fromisoformat(end)).days / 365.25, 1)
+    except ValueError:
+        return None
+
+
+def _pct(num: float | None, den: float | None) -> str:
+    if num is None or not den:
+        return "unknown"
+    return f"{100 * num / den:.0f}%"
+
+
+def create_fundamental_text_v2(row: dict[str, Any], as_of: str | None = None) -> str:
+    """Model input for the outcome-trained FinBERT: identical in training and serving."""
+    ticker = str(row.get("ticker") or "UNKNOWN").upper()
+    company = str(row.get("company") or ticker).replace("\xa0", " ").strip()
+    n = normalize_sec_row(row)
+    assets, revenue = n["total_assets_usd_m"], n["revenue_m"]
+    age = filing_age_years(row, as_of)
+    equity = n["stockholders_equity_usd_m"]
+    debt_to_equity = (f"{n['long_term_debt'] / equity:.1f}" if n["long_term_debt"] is not None and equity and equity > 0
+                      else "not meaningful (equity negative or missing)" if equity is not None and equity <= 0 else "unknown")
+    ni = n["net_income_usd_m"]
+    profit = "unknown" if ni is None else "profitable" if ni > 0 else "loss-making"
+    return (
+        f"{company} ({ticker}). Latest annual report period ended {row.get('end_date') or 'unknown'}, "
+        f"{'unknown' if age is None else age} years before the assessment date. "
+        f"Total assets {'unknown' if assets is None else f'{assets / 1000:.1f}'} billion USD. "
+        f"Revenue {'unknown' if revenue is None else f'{revenue / 1000:.1f}'} billion USD. "
+        f"The company is {profit}. Net margin {_pct(ni, revenue)}. "
+        f"Operating margin {_pct(n['operating_income_usd_m'], revenue)}. Return on assets {_pct(ni, assets)}. "
+        f"Cash is {_pct(n['cash_usd_m'], assets)} of assets. Long-term debt is {_pct(n['long_term_debt'], assets)} of assets. "
+        f"Liabilities are {_pct(n['total_liabilities_usd_m'], assets)} of assets. Debt to equity {debt_to_equity}."
+    )
+
+
+def model_meta(model_dir: str | Path) -> dict[str, Any]:
+    try:
+        return json.loads((Path(model_dir) / META_FILE).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+
+def score_from_probabilities(probs: dict[str, float]) -> float:
+    """Score 1-10 from the expected realized-risk percentile (1 + 9 x E[percentile])."""
+    expected = sum(CLASS_PERCENTILE[label] * p for label, p in probs.items() if label in CLASS_PERCENTILE)
+    return round(1.0 + 9.0 * expected, 2)
+
+
 def score_from_label(label: str, confidence: float) -> float:
     if label == "LOW":
         return round(max(1.0, 3.5 - confidence * 1.5), 2)
@@ -73,14 +160,13 @@ def score_from_label(label: str, confidence: float) -> float:
 
 def financial_signals(row: dict[str, Any]) -> tuple[list[str], list[str]]:
     positive, negative = [], []
-    cash = safe_float(row.get("cash_usd_m"))
-    debt = safe_float(row.get("long_term_debt", row.get("long_term_debt_usd_m")))
-    if abs(debt) > 1_000_000:
-        debt = debt / 1_000_000.0
-    net_income = safe_float(row.get("net_income_usd_m"))
-    operating_income = safe_float(row.get("operating_income_usd_m"))
-    revenue = safe_float(row.get("revenue", row.get("revenue_usd_m", row.get("revenue_alt"))))
-    equity = safe_float(row.get("stockholders_equity", row.get("stockholders_equity_usd_m")))
+    n = normalize_sec_row(row)
+    cash = n["cash_usd_m"] or 0.0
+    debt = n["long_term_debt"] or 0.0
+    net_income = n["net_income_usd_m"] or 0.0
+    operating_income = n["operating_income_usd_m"] or 0.0
+    revenue = n["revenue_m"] or 0.0  # was raw dollars before: margins came out ~0
+    equity = n["stockholders_equity_usd_m"] or 0.0
 
     debt_to_cash = debt / (cash + 1.0)
     debt_to_equity = debt / (equity + 1.0) if equity > 0 else 999.0
@@ -119,10 +205,11 @@ def financial_signals(row: dict[str, Any]) -> tuple[list[str], list[str]]:
 @locked
 def _load_runtime(model_dir: str | Path | None = None) -> dict[str, Any] | None:
     global _RUNTIME
-    if _RUNTIME is not None:
-        return _RUNTIME
-
     path = Path(model_dir or os.getenv("FUNDAMENTAL_FINBERT_MODEL_DIR", DEFAULT_MODEL_DIR)).expanduser()
+    if not path.is_absolute():
+        path = PROJECT_ROOT / path
+    if _RUNTIME is not None and _RUNTIME["model_dir"] == path:
+        return _RUNTIME
     if not (path / "config.json").exists():
         return None
 
@@ -138,58 +225,92 @@ def _load_runtime(model_dir: str | Path | None = None) -> dict[str, Any] | None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
         model = model.to(device)
         model.eval()
-        _RUNTIME = {"tokenizer": tokenizer, "model": model, "device": device, "model_dir": path}
+        _RUNTIME = {"tokenizer": tokenizer, "model": model, "device": device, "model_dir": path, "meta": model_meta(path)}
         return _RUNTIME
     except Exception:
         return None
 
 
-def predict_fundamental_finbert(row: dict[str, Any], model_dir: str | Path | None = None) -> dict[str, Any] | None:
+def finbert_probabilities(texts: list[str], runtime: dict[str, Any], max_length: int = 180) -> np.ndarray:
+    import torch
+
+    encoded = runtime["tokenizer"](texts, truncation=True, max_length=max_length, padding=True,
+                                   return_tensors="pt").to(runtime["device"])
+    with MODEL_LOCK, torch.no_grad():
+        logits = runtime["model"](**encoded).logits
+    return torch.softmax(logits, dim=1).cpu().numpy()
+
+
+def predict_fundamental_finbert(row: dict[str, Any], model_dir: str | Path | None = None,
+                                as_of: str | None = None) -> dict[str, Any] | None:
     runtime = _load_runtime(model_dir)
     if runtime is None:
         return None
 
     try:
-        import torch
-
-        tokenizer = runtime["tokenizer"]
         model = runtime["model"]
-        device = runtime["device"]
-        text = create_fundamental_text(row)
-        encoded = tokenizer(text, truncation=True, max_length=180, return_tensors="pt").to(device)
-        with MODEL_LOCK, torch.no_grad():
-            output = model(**encoded)
-            probs = torch.softmax(output.logits, dim=1).cpu().numpy()[0]
+        outcome_model = runtime["meta"].get("text_format") == TEXT_FORMAT_V2
+        if outcome_model:
+            text = create_fundamental_text_v2(row, as_of)
+            probs = finbert_probabilities([text], runtime, int(runtime["meta"].get("max_len", 180)))[0]
+        else:
+            text = create_fundamental_text(row)
+            probs = finbert_probabilities([text], runtime)[0]
 
+        id2label = {int(k): str(v).upper() for k, v in model.config.id2label.items()}
+        prob_by_label = {id2label.get(i, LABELS[i]): float(p) for i, p in enumerate(probs[: len(LABELS)])}
         pred_id = int(probs.argmax())
-        label = model.config.id2label.get(pred_id, LABELS[pred_id] if pred_id < len(LABELS) else "MODERATE")
-        label = str(label).upper()
+        label = id2label.get(pred_id, "MODERATE")
         confidence = round(float(probs[pred_id]), 4)
-        risk_score = score_from_label(label, confidence)
         positive, negative = financial_signals(row)
         ticker = str(row.get("ticker") or "UNKNOWN").upper()
         company = str(row.get("company") or ticker).replace("\xa0", " ").strip()
-        return {
+        age = filing_age_years(row, as_of)
+        result = {
             "agent": "Fundamental Agent",
             "ticker": ticker,
             "company": company,
-            "risk_score": risk_score,
             "risk_label": label,
             "confidence": confidence,
             "claim_type": "FINBERT_MODEL_INFERENCE",
             "model_name": "ProsusAI/finbert fine-tuned fundamental classifier",
             "model_dir": str(runtime["model_dir"].relative_to(PROJECT_ROOT) if runtime["model_dir"].is_relative_to(PROJECT_ROOT) else runtime["model_dir"]),
-            "evidence": [
-                f"Fine-tuned FinBERT classified fundamental risk as {label} with confidence {confidence:.2f}.",
-                "Input text was built from SEC-derived cash, debt, income, revenue, and equity fields.",
-            ],
             "positive_signals": positive,
             "negative_signals": negative,
-            "overall_assessment": (
-                f"{company} ({ticker}) is classified as {label} fundamental risk by the fine-tuned FinBERT model."
-            ),
-            "raw_probabilities": {LABELS[i]: round(float(prob), 4) for i, prob in enumerate(probs[: len(LABELS)])},
+            "raw_probabilities": {k: round(v, 4) for k, v in prob_by_label.items()},
         }
+        if outcome_model:
+            result.update({
+                "risk_score": score_from_probabilities(prob_by_label),
+                "model_name": "ProsusAI/finbert fine-tuned on realized 60-day risk",
+                "model_input": text,
+                "filing_age_years": age,
+                "evidence": [
+                    f"FinBERT trained on what actually happened (realized 60-day risk of training companies) gives "
+                    f"LOW {prob_by_label.get('LOW', 0):.0%} / MODERATE {prob_by_label.get('MODERATE', 0):.0%} / "
+                    f"HIGH {prob_by_label.get('HIGH', 0):.0%}.",
+                    "Input: size, profitability, cash, debt and liabilities ratios from the latest SEC annual report "
+                    "(units normalized to USD millions).",
+                    # 15 months = one annual cycle + filing delay (same limit as the critic's freshness check)
+                    *([f"Latest SEC report is {age} years old, so these numbers may be out of date."]
+                      if age is not None and age > 1.25 else []),
+                ],
+                "overall_assessment": (
+                    f"{company} ({ticker}) is classified as {label} fundamental risk by FinBERT trained on realized risk."
+                ),
+            })
+        else:
+            result.update({
+                "risk_score": score_from_label(label, confidence),
+                "evidence": [
+                    f"Fine-tuned FinBERT classified fundamental risk as {label} with confidence {confidence:.2f}.",
+                    "Input text was built from SEC-derived cash, debt, income, revenue, and equity fields.",
+                ],
+                "overall_assessment": (
+                    f"{company} ({ticker}) is classified as {label} fundamental risk by the fine-tuned FinBERT model."
+                ),
+            })
+        return result
     except Exception:
         return None
 

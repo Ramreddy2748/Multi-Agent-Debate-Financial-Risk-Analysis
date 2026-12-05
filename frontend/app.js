@@ -397,7 +397,7 @@ function recommendationFrom(finalOutput, fallback) {
     };
   }
 
-  if (label === "HIGH" || score > 6 || humanReview) {
+  if (label === "HIGH" || score > 7.3 || humanReview) {
     return {
       stance: "Require review",
       className: "risk-high",
@@ -405,7 +405,7 @@ function recommendationFrom(finalOutput, fallback) {
     };
   }
 
-  if (label === "LOW" && score <= 3.5 && !disagreement) {
+  if (label === "LOW" && score <= 3.7 && !disagreement) {
     return {
       stance: "Research candidate",
       className: "risk-low",
@@ -431,7 +431,7 @@ function buildInvestmentAnswer(row, finalOutput, question, fallback) {
       finalOutput.confidence === null || finalOutput.confidence === undefined ? "Confidence unavailable in fallback mode." : `Confidence: ${fmt(finalOutput.confidence, 2)}.`,
       fallback ? "Fallback mode: using Gold risk table until a generated verdict exists." : "Full mode: using generated agent verdict JSON.",
       finalOutput.disagreement_detected ? "Agents disagree; inspect the contradiction panel." : "No material disagreement flag in the final verdict.",
-      ...(drivers.slice(0, 2).map((item) => `Risk driver: ${item}`)),
+      ...(drivers.slice(0, 2).map((item) => `Risk driver: ${cleanEvidence(item)}`)),
       ...(offsets.slice(0, 1).map((item) => `Offset: ${item}`)),
     ],
     drivers,
@@ -447,7 +447,7 @@ function renderAdvisorAnswer(answer) {
       <strong>${answer.stance}</strong>
       <span>Research guidance, not personal financial advice</span>
     </div>
-    <p>${answer.body}</p>
+    <p>${answer.companyPrefix ? `<strong>${escapeHtml(answer.companyPrefix)}:</strong> ` : ""}${answer.body}</p>
     <ul class="answer-bullets"></ul>
   `;
   const list = box.querySelector(".answer-bullets");
@@ -522,7 +522,7 @@ function setGenerateBusy(isBusy, mode = "critic") {
   }
   if (generateButton) {
     generateButton.disabled = isBusy;
-    generateButton.textContent = isBusy && mode !== "debate" ? "Generating..." : "Generate full agent verdict";
+    generateButton.textContent = isBusy && mode !== "debate" ? "Running analysis..." : "Run full analysis";
   }
   if (debateButton) {
     debateButton.disabled = isBusy;
@@ -533,7 +533,7 @@ function setGenerateBusy(isBusy, mode = "critic") {
 function setTextList(id, items, emptyText) {
   const list = $(id);
   list.textContent = "";
-  const visibleItems = (items || []).filter(Boolean).slice(0, 3);
+  const visibleItems = cleanList(items).slice(0, 3);
   if (!visibleItems.length) {
     const li = document.createElement("li");
     li.textContent = emptyText;
@@ -550,7 +550,9 @@ function setTextList(id, items, emptyText) {
 function renderDecisionHero(row, finalOutput, verdictPayload, answer) {
   const score = finalOutput.final_risk_score ?? row.composite_risk;
   const label = finalOutput.final_risk_label ?? row.risk_label ?? "-";
-  const mode = verdictPayload.active_verdict_type === "debate" ? "debate verdict" : verdictPayload.active_verdict_type === "critic" ? "critic verdict" : "gold fallback";
+  // An Ask ("chat") answer runs the agents and the critic, so it is a critic verdict, not a Gold fallback.
+  const type = verdictPayload.active_verdict_type;
+  const mode = type === "debate" ? "debate verdict" : (type === "critic" || type === "chat") ? "critic verdict" : "gold fallback";
   const report = verdictPayload.active_verdict_type === "debate" ? verdictPayload.debate : verdictPayload.verdict;
   const executionMode = report?.execution_mode || "baseline";
   const confidence = finalOutput.confidence === null || finalOutput.confidence === undefined ? "-" : fmt(finalOutput.confidence, 2);
@@ -559,7 +561,7 @@ function renderDecisionHero(row, finalOutput, verdictPayload, answer) {
   $("recommendationBadge").textContent = answer.stance;
   $("recommendationBadge").className = `recommendation-badge ${answer.className || ""}`;
   $("heroSummary").textContent = `${row.ticker} is ${label} risk under the current ${mode}.`;
-  $("heroRationale").textContent = answer.body;
+  $("heroRationale").textContent = answer.companyPrefix ? `${answer.companyPrefix}: ${answer.body}` : answer.body;
   $("heroScore").textContent = fmt(score, 2);
   $("heroConfidence").textContent = confidence;
   $("heroReview").textContent = reviewState;
@@ -574,11 +576,49 @@ function renderDecisionHero(row, finalOutput, verdictPayload, answer) {
   drawRiskGauge(score, label);
 }
 
+// Trading-app chart: green when the price rose over the selected range, red when it fell.
+const UP_COLOR = "#0fa968";
+const DOWN_COLOR = "#e0493f";
+
+function setChartRange(days) {
+  state.chartRange = days;
+  document.querySelectorAll("#rangeBar button").forEach((b) => b.classList.toggle("active", Number(b.dataset.range) === days));
+  if (state.priceRows) drawPriceChart(state.priceRows, state.priceTicker);
+}
+
+document.querySelectorAll("#rangeBar button").forEach((b) => b.addEventListener("click", () => setChartRange(Number(b.dataset.range))));
+
+function renderPriceHeader(points) {
+  const priceEl = $("stockPrice");
+  const changeEl = $("stockChange");
+  if (!priceEl || !changeEl) return;
+  if (points.length < 2) {
+    priceEl.textContent = "-";
+    changeEl.textContent = "";
+    return;
+  }
+  const first = points[0].y;
+  const last = points[points.length - 1].y;
+  const diff = last - first;
+  const rel = first ? (diff / first) * 100 : 0;
+  const rangeName = { 21: "past month", 63: "past 3 months", 126: "past 6 months", 252: "past year", 0: "all time" }[state.chartRange ?? 252] || "period";
+  priceEl.textContent = `$${last.toFixed(2)}`;
+  changeEl.textContent = `${diff >= 0 ? "▲ +" : "▼ −"}$${Math.abs(diff).toFixed(2)} (${diff >= 0 ? "+" : "−"}${Math.abs(rel).toFixed(2)}%) ${rangeName}`;
+  changeEl.className = `price-change ${diff >= 0 ? "up" : "down"}`;
+}
+
 function drawPriceChart(rows, ticker) {
-  const wrap = $("priceChart").closest(".chart-wrap");
-  const points = rows
+  state.priceRows = rows;
+  state.priceTicker = ticker;
+  const range = state.chartRange ?? 252;
+  const wrap = $("priceChart")?.closest(".chart-wrap") || document.querySelector(".chart-wrap");
+  const allPoints = rows
     .map((row) => ({ x: row.date, y: number(row.close) }))
     .filter((point) => point.y !== null);
+  const points = range > 0 ? allPoints.slice(-range) : allPoints;
+  renderPriceHeader(points);
+  const up = points.length < 2 || points[points.length - 1].y >= points[0].y;
+  const lineColor = up ? UP_COLOR : DOWN_COLOR;
 
   if (priceChartInstance) {
     priceChartInstance.destroy();
@@ -596,49 +636,67 @@ function drawPriceChart(rows, ticker) {
   }
 
   const ctx = canvas.getContext("2d");
-  const gradient = ctx.createLinearGradient(0, 0, 0, 240);
-  gradient.addColorStop(0, "rgba(59, 111, 224, 0.28)");
-  gradient.addColorStop(1, "rgba(59, 111, 224, 0.0)");
+  const gradient = ctx.createLinearGradient(0, 0, 0, 320);
+  gradient.addColorStop(0, up ? "rgba(15, 169, 104, 0.16)" : "rgba(224, 73, 63, 0.16)");
+  gradient.addColorStop(1, "rgba(255, 255, 255, 0)");
+  const base = points[0].y;
 
   priceChartInstance = new Chart(ctx, {
     type: "line",
     data: {
       labels: points.map((point) => point.x),
-      datasets: [{
-        data: points.map((point) => point.y),
-        borderColor: "#3b6fe0",
-        backgroundColor: gradient,
-        borderWidth: 2.5,
-        fill: true,
-        tension: 0.3,
-        pointRadius: 0,
-        pointHoverRadius: 4,
-        pointHoverBackgroundColor: "#3b6fe0",
-      }],
+      datasets: [
+        {
+          data: points.map((point) => point.y),
+          borderColor: lineColor,
+          backgroundColor: gradient,
+          borderWidth: 2,
+          fill: true,
+          tension: 0.15,
+          pointRadius: 0,
+          pointHoverRadius: 5,
+          pointHoverBackgroundColor: lineColor,
+          pointHoverBorderColor: "#ffffff",
+          pointHoverBorderWidth: 2,
+        },
+        {
+          // Dotted line at the starting price of the range, as on trading apps.
+          data: points.map(() => base),
+          borderColor: "#c4cad3",
+          borderWidth: 1,
+          borderDash: [2, 4],
+          pointRadius: 0,
+          pointHoverRadius: 0,
+          fill: false,
+        },
+      ],
     },
     options: {
       responsive: true,
       maintainAspectRatio: false,
+      animation: { duration: 250 },
       interaction: { intersect: false, mode: "index" },
       plugins: {
         legend: { display: false },
         tooltip: {
-          backgroundColor: "#141b2b",
+          backgroundColor: "#111418",
           padding: 10,
-          titleFont: { size: 11 },
-          bodyFont: { size: 12, weight: "700" },
-          callbacks: { label: (item) => `$${Number(item.parsed.y).toFixed(2)}` },
+          displayColors: false,
+          titleFont: { size: 11, weight: "600" },
+          bodyFont: { size: 13, weight: "700" },
+          filter: (item) => item.datasetIndex === 0,
+          callbacks: {
+            label: (item) => {
+              const v = Number(item.parsed.y);
+              const ch = base ? ((v - base) / base) * 100 : 0;
+              return `$${v.toFixed(2)}  (${ch >= 0 ? "+" : ""}${ch.toFixed(2)}%)`;
+            },
+          },
         },
       },
       scales: {
-        x: {
-          grid: { display: false },
-          ticks: { maxTicksLimit: 6, color: "#97a1b0", font: { size: 10 } },
-        },
-        y: {
-          grid: { color: "#eef1f6" },
-          ticks: { callback: (value) => `$${value}`, color: "#97a1b0", font: { size: 10 } },
-        },
+        x: { display: false },
+        y: { display: false, grace: "6%" },
       },
     },
   });
@@ -662,7 +720,7 @@ function drawRiskGauge(score, label) {
       <text x="80" y="78" class="gauge-center gauge-score" fill="${color}">${fmt(clamped, 1)}</text>
       <text x="80" y="94" class="gauge-center gauge-max">/ 10</text>
     </svg>
-    <span class="gauge-caption">Composite risk</span>
+    <span class="gauge-caption">1 = low risk · 10 = high risk</span>
   `;
 }
 
@@ -734,7 +792,7 @@ function renderAgentCards(outputs = [], finalOutput = null, activeType = "", exe
 
     const reliabilityNotes = [
       ...(agent.healing_actions || []).map((item) => `Healing: ${item}`),
-      ...(agent.data_quality_warnings || []).map((item) => `Data quality: ${item}`),
+      ...(agent.data_quality_warnings || []).map((item) => `Data quality: ${cleanEvidence(item)}`),
     ];
     reliabilityNotes.forEach((item) => {
       const note = document.createElement("p");
@@ -1053,10 +1111,23 @@ function renderMonitoring(records = []) {
   });
 }
 
+// Turn raw system messages (endpoint errors) into one plain sentence for the reader.
+function cleanEvidence(item) {
+  const text = String(item ?? "");
+  if (/fallback reason|HTTP \d{3}|SERVICE_UNAVAILABLE|Remote LoRA/i.test(text)) {
+    return "The Mistral market model was offline for this run, so the market score used the price-volatility rule instead.";
+  }
+  return text;
+}
+
+function cleanList(items) {
+  return [...new Set((items || []).filter(Boolean).map(cleanEvidence))];
+}
+
 function renderDrivers(finalOutput) {
   const drivers = $("riskDrivers");
   drivers.textContent = "";
-  (finalOutput.main_risk_drivers || []).slice(0, 4).forEach((item) => {
+  cleanList(finalOutput.main_risk_drivers).slice(0, 4).forEach((item) => {
     const driver = document.createElement("div");
     driver.className = "driver";
     driver.textContent = item;
@@ -1211,8 +1282,10 @@ async function runChatQuestion(row, question = "") {
     const answer = payload.answer || buildInvestmentAnswer(payload.company || row, final, question, false);
     const currentRow = payload.company || row;
     const answerCompany = currentRow.company && currentRow.company !== currentRow.ticker ? `${currentRow.company} (${currentRow.ticker})` : currentRow.ticker;
+    // Always say which company this verdict is for. Kept separate from the text so plain-text
+    // views do not show raw markup; the answer card renders it in bold.
     if (answer.body && !String(answer.body).includes(currentRow.ticker)) {
-      answer.body = `<strong>${escapeHtml(answerCompany)}:</strong> ${answer.body}`;  // always say which company this verdict is for
+      answer.companyPrefix = answerCompany;
     }
     if (answer.stance && !String(answer.stance).includes(currentRow.ticker)) answer.stance = `${answer.stance}: ${escapeHtml(currentRow.ticker)}`;
     const focusedPayload = {
@@ -1290,9 +1363,8 @@ async function selectTicker(ticker, question = "") {
   const priceRows = pricePayload.prices || [];
   const latestPriceDate = priceRows.length ? priceRows[priceRows.length - 1].date : null;
 
-  $("selectedTitle").textContent = row.company && row.company !== row.ticker
-    ? `${row.company} (${row.ticker}) - ${row.sector || "Unknown sector"}`
-    : `${row.ticker} - ${row.sector || "Unknown sector"}`;
+  $("selectedTitle").textContent = row.company && row.company !== row.ticker ? row.company : row.ticker;
+  $("stockSub").textContent = `${row.ticker} · ${row.sector || "Unknown sector"}`;
   $("compositeRisk").textContent = fmt(final.final_risk_score ?? row.composite_risk, 2);
   $("riskLabel").textContent = final.final_risk_label ?? row.risk_label ?? "-";
   $("riskLabel").className = riskClass(final.final_risk_label ?? row.risk_label);
@@ -1300,7 +1372,7 @@ async function selectTicker(ticker, question = "") {
   $("drawdown").textContent = pct(row.max_drawdown_pct, 1);
   $("confidence").textContent = final.confidence === null || final.confidence === undefined ? "-" : fmt(final.confidence, 2);
   $("reviewFlag").textContent = verdictPayload.fallback ? "Gold fallback" : final.requires_human_review ? "Human review required" : "Auto verdict";
-  $("asOfDate").textContent = latestPriceDate || row.as_of_date || "-";
+  $("asOfDate").textContent = `Last close · ${latestPriceDate || row.as_of_date || "-"}`;
   $("criticType").textContent = final.critic_type || (verdictPayload.active_verdict_type === "debate" ? "Debate review output" : "critic");
   $("disagreementBadge").textContent = verdictPayload.fallback ? "Fallback" : final.disagreement_detected ? "Disagreement" : "Aligned";
   $("disagreementBadge").className = `status-pill ${verdictPayload.fallback || final.disagreement_detected ? "risk-moderate" : "risk-low"}`;
@@ -1309,7 +1381,7 @@ async function selectTicker(ticker, question = "") {
   $("pdfLink").hidden = !verdictPayload.pdf_url;
   $("jsonLink").href = activeJsonUrl || "#";
   $("pdfLink").href = verdictPayload.pdf_url || "#";
-  $("priceSubtitle").textContent = `${pricePayload.count || 0} price rows loaded from API`;
+  $("priceSubtitle").textContent = `Daily close · ${pricePayload.count || 0} trading days of history`;
   $("generateVerdictButton").hidden = !verdictPayload.fallback;
   $("runDebateButton").hidden = false;
 
@@ -1360,8 +1432,10 @@ async function refreshLearnedTile(ticker, row, question, wasFallback) {
     const payload = await fetchCompare(row);
     if (state.selectedTicker !== ticker) return;
     state.autoCriticDone = state.autoCriticDone || new Set();
-    if (wasFallback && !state.autoCriticDone.has(ticker)) {
-      state.autoCriticDone.add(ticker);  // reload once: the critic verdict now exists
+    if (!state.autoCriticDone.has(ticker)) {
+      // Reload once: the compare run just saved a fresh critic verdict, so the hero,
+      // final verdict and agent scorecards show the same run as this panel.
+      state.autoCriticDone.add(ticker);
       await selectTicker(ticker, question);
       return;
     }
@@ -1382,8 +1456,8 @@ async function refreshLearnedTile(ticker, row, question, wasFallback) {
     const pill = (label) => `<em class="hero-learned-label ${riskClass(label)}">${escapeHtml(label || "-")}</em>`;
     const dir = delta === null || Math.abs(delta) < 0.005 ? "flat" : delta < 0 ? "down" : "up";
     tile.innerHTML = `
-      <span class="hero-learned-row"><small>Raw</small>${fmt(curScore, 2)}${pill(curLabel)}</span>
-      <span class="hero-learned-row"><small>Self-improving</small>${fmt(learned.final_risk_score, 2)}${pill(learned.final_risk_label)}</span>`;
+      <span class="hero-learned-row"><small>Old rule</small>${fmt(curScore, 2)}${pill(curLabel)}</span>
+      <span class="hero-learned-row"><small>Learned rule</small>${fmt(learned.final_risk_score, 2)}${pill(learned.final_risk_label)}</span>`;
     note.innerHTML = delta === null ? "" : `<b class="hero-delta ${dir}">${dir === "down" ? "▼" : dir === "up" ? "▲" : "="} ${delta >= 0 ? "+" : ""}${fmt(delta, 2)}</b> ${
       curLabel && curLabel !== learned.final_risk_label ? `label ${escapeHtml(curLabel)} → ${escapeHtml(learned.final_risk_label)}` : "same label"}`;
   } catch (error) {
@@ -1610,55 +1684,97 @@ function renderSelfImproving(payload) {
   badge.textContent = `${policy.version || "?"} · ${policy.status === "active" ? "approved" : "candidate, not yet approved"}`;
   badge.className = `status-pill ${policy.status === "active" ? "risk-low" : "risk-moderate"}`;
 
-  const reasons = (items) => (items && items.length ? `<ul>${items.slice(0, 4).map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>` : "<ul><li>No review triggers</li></ul>");
-  const rows = (learned.contributions || []).map((c) => {
+  // The policy reads the market signal it was learned on: the Mistral card score
+  // (mistral_card) or the volatility-rule score (volatility_percentile, policy v1).
+  const marketInputNote = (c) => {
+    const note = (text) => `<br><small style="opacity:.7">${text}</small>`;
+    if (c.input === "mistral_card") return note("Mistral 7B score, same as its agent card");
+    if (c.input === "volatility_percentile_fallback") return note("Mistral unavailable: volatility-rule score used instead");
+    if (c.input === "volatility_percentile" && c.shown_score != null && c.raw_score != null
+        && Math.abs(number(c.shown_score, 0) - number(c.raw_score, 0)) >= 0.01) {
+      return note(`volatility-rule score, the signal it was learned on (agent card shows ${fmt(c.shown_score, 2)})`);
+    }
+    if (c.input === "unavailable") return note("no market score for this company");
+    return "";
+  };
+  const reasons = (items, none) => (items && items.length
+    ? `<ul>${items.slice(0, 4).map((r) => `<li>${escapeHtml(r)}</li>`).join("")}</ul>`
+    : `<ul><li>${none}</li></ul>`);
+  const contributions = learned.contributions || [];
+  const top = contributions.reduce((a, c) => (number(c.effective_weight, 0) > number(a?.effective_weight, -1) ? c : a), null);
+  const rows = contributions.map((c) => {
     const w = number(c.effective_weight, 0);
     const b = number(c.baseline_weight, 0);
     return `<tr>
-      <td>${escapeHtml(c.agent)}</td>
+      <td>${escapeHtml(c.agent)}${marketInputNote(c)}</td>
       <td>${c.raw_score === null ? "—" : fmt(c.raw_score, 2)}</td>
-      <td>${c.calibrated_percentile === null ? "—" : pct(c.calibrated_percentile * 100, 0)}</td>
+      <td>${c.calibrated_percentile === null ? "—" : `${pct(c.calibrated_percentile * 100, 0)} of companies`}</td>
       <td>${pct(b * 100, 0)}<span class="si-bar baseline" style="width:${Math.round(b * 60)}px"></span></td>
       <td>${pct(w * 100, 0)}<span class="si-bar" style="width:${Math.round(w * 60)}px"></span></td>
-      <td>${escapeHtml(c.status)}</td>
     </tr>`;
   }).join("");
 
+  // Where the self-improving result sits among all companies (30/40/30 bands).
+  const q = Math.max(0, Math.min(1, number(learned.quantile, 0)));
+  const riskBar = `<div class="si-riskbar">
+      <div class="si-riskbar-track">
+        <span class="zone low">LOW · bottom 30%</span><span class="zone moderate">MODERATE · middle 40%</span><span class="zone high">HIGH · top 30%</span>
+        <span class="si-riskbar-marker" style="left:${(q * 100).toFixed(1)}%"><b>${escapeHtml(payload.ticker || "")} ${pct(q * 100, 0)}</b></span>
+      </div>
+      <p>Expected to be riskier than <strong>${pct(q * 100, 0)}</strong> of companies over the next 60 trading days, so the label is <strong>${escapeHtml(learned.final_risk_label || "-")}</strong>.</p>
+    </div>`;
+
   const val = policy.validation;
   const test = policy.test_report;
+  const plainEvidence = (m) => (m ? `ranks risk more accurately (${fmt(m.learned?.spearman, 2)} vs ${fmt(m.baseline?.spearman, 2)}, where 1 = perfect order)
+      and gets the LOW / MODERATE / HIGH label right ${pct(number(m.learned?.accuracy, 0) * 100, 0)} vs ${pct(number(m.baseline?.accuracy, 0) * 100, 0)} of the time` : "");
   const canApprove = policy.status !== "active" && gate.passed;
   $("selfImprovingBody").innerHTML = `
+    <div class="si-summary">
+      <p>All four agents scored this company. The two critics combine the <strong>same four scores</strong> in different ways:</p>
+      <ul>
+        <li><strong>Old rule (current critic):</strong> each agent weighted by how accurate it was on past data (Bates–Granger) → <strong>${fmt(current.final_risk_score, 2)}</strong> ${siLabelPill(current.final_risk_label)}</li>
+        <li><strong>Learned rule (self-improving critic):</strong> weights learned from what really happened to past stock prices → <strong>${fmt(learned.final_risk_score, 2)}</strong> ${siLabelPill(learned.final_risk_label)}</li>
+      </ul>
+      ${top ? `<p class="si-why">Why they differ: in past data, the <strong>${escapeHtml(top.agent)}</strong> was the agent whose scores matched real outcomes, so the learned rule gives it <strong>${pct(number(top.effective_weight, 0) * 100, 0)}</strong> of the weight (the old rule gives it ${pct(number(top.baseline_weight, 0) * 100, 0)}).
+        Our outcome is future price swings and drops, and past price behaviour is the best known predictor of that. The other agents still explain <em>why</em> a company is risky and can trigger human review.</p>` : ""}
+    </div>
+    ${riskBar}
     <div class="si-columns">
       <div class="si-card">
-        <h4>Current critic</h4>
+        <h4>Old rule · current critic</h4>
         <div class="si-score"><strong>${fmt(current.final_risk_score, 2)}</strong>${siLabelPill(current.final_risk_label)}
-          <span class="status-pill">${current.requires_human_review ? "Human review" : "No review"}</span></div>
-        <ul><li>Fixed weights 35 / 25 / 15 / 25</li><li>Labels at 3.5 / 6.0 (not derived from data)</li></ul>
-        ${reasons(current.review_reasons)}
+          <span class="status-pill">${current.requires_human_review ? "Asks a human" : "No human needed"}</span></div>
+        <ul><li>One fixed weight per agent, set by its past accuracy (Bates &amp; Granger 1969): ${escapeHtml(Object.entries(current.weights || {}).map(([k, v]) => `${k.replace(" Agent", "").replace("Market + Volatility", "Market")} ${Math.round(v * 100)}%`).join(", "))}</li><li>Label by rank among all companies: bottom 30% LOW, middle 40% MODERATE, top 30% HIGH (Fama &amp; French 1993)</li></ul>
+        ${current.requires_human_review ? "<p class=\"si-sub\">Why it asks a human:</p>" : ""}${reasons(current.review_reasons, "Nothing unusual")}
       </div>
       <div class="si-card learned">
-        <h4>Self-improving critic</h4>
+        <h4>Learned rule · self-improving critic</h4>
         <div class="si-score"><strong>${fmt(learned.final_risk_score, 2)}</strong>${siLabelPill(learned.final_risk_label)}
-          <span class="status-pill">${learned.requires_human_review ? "Human review" : "No review"}</span></div>
-        <ul><li>Weights and calibration learned from realized 60-day volatility + drawdown</li>
-          <li>Expected risk percentile ${pct(number(learned.quantile, 0) * 100, 0)} → Fama-French 30/40/30 label</li></ul>
-        ${reasons(learned.review_reasons)}
+          <span class="status-pill">${learned.requires_human_review ? "Asks a human" : "No human needed"}</span></div>
+        <ul><li>Weights learned from real 60-day outcomes (price swings + drops)</li><li>Label by rank among all companies: bottom 30% LOW, middle 40% MODERATE, top 30% HIGH</li></ul>
+        ${learned.requires_human_review ? "<p class=\"si-sub\">Why it asks a human:</p>" : ""}${reasons(learned.review_reasons, "It asks a human only for score ranges where it was often wrong in the past; this is not one of them")}
       </div>
     </div>
-    <div class="si-changes"><strong>What changed</strong><ul>${(payload.changes || []).map((c) => `<li>${escapeHtml(c)}</li>`).join("")}</ul></div>
     <div class="si-table-wrap"><table class="si-table">
-      <thead><tr><th>Agent</th><th>Raw score</th><th>Calibrated risk pct</th><th>Current weight</th><th>Learned weight</th><th>Status</th></tr></thead>
+      <thead><tr><th>Agent</th><th>Agent's score (1–10)</th><th>In the past, riskier than</th><th>Old rule: how much it counts</th><th>Learned rule: how much it counts</th></tr></thead>
       <tbody>${rows}</tbody></table></div>
     <div class="si-evidence">
-      <p><strong>Why trust it?</strong> Learned on ${escapeHtml(policy.n_train_rows)} train company-dates (${escapeHtml((policy.learn_dates || []).join(", "))}); checked on held-out validation companies. Gate: <strong>${gate.passed ? "passed" : "not passed"}</strong> (${escapeHtml((gate.reasons || []).join("; "))}).</p>
-      <div class="si-table-wrap"><table class="si-table">
-        <thead><tr><th>Validation (held-out companies)</th><th>Current</th><th>Learned</th><th>Δ</th><th>95% CI of Δ</th></tr></thead>
-        <tbody>${siMetricRow("Spearman ρ vs realized risk", val, "spearman")}${siMetricRow("Rank error (pts)", val, "rank_mae_pts", true)}${siMetricRow("Label macro-F1", val, "macro_f1")}</tbody>
-      </table></div>
-      ${test ? `<div class="si-table-wrap"><table class="si-table">
-        <thead><tr><th>Test (${escapeHtml(policy.test_report_note || "")})</th><th>Current</th><th>Learned</th><th>Δ</th><th>95% CI of Δ</th></tr></thead>
-        <tbody>${siMetricRow("Spearman ρ vs realized risk", test, "spearman")}${siMetricRow("Rank error (pts)", test, "rank_mae_pts", true)}${siMetricRow("Label macro-F1", test, "macro_f1")}</tbody>
-      </table></div>` : ""}
+      <p><strong>Is the learned rule better?</strong> Tested on companies it never learned from, it ${plainEvidence(test || val)}.
+        It was also re-tested on 6 later dates (April–July 2026) and won on every one (docs, section 27.9).
+        These figures compare it with the earlier hand-weighted rule (35/25/15/25, cut-offs 3.5/6.0) that was in use when it was approved; the comparison with today's old rule is in docs section 27.14.</p>
+      <details class="si-details"><summary>Show the detailed evidence</summary>
+        <p>Learned from ${escapeHtml(policy.n_train_rows)} company-dates (${escapeHtml((policy.learn_dates || []).join(", "))}). Safety check before approval: <strong>${gate.passed ? "passed" : "not passed"}</strong> (${escapeHtml((gate.reasons || []).join("; "))}).
+          Spearman ρ = how well the risk order matches reality (1 = perfect). Rank error = how many percentile points off, on average (lower is better). Macro-F1 = label quality across LOW, MODERATE and HIGH (1 = perfect). The range is a 95% bootstrap interval of the difference.</p>
+        <div class="si-table-wrap"><table class="si-table">
+          <thead><tr><th>Validation companies (used for the safety check)</th><th>Hand rule (at approval)</th><th>Learned rule</th><th>Difference</th><th>95% range</th></tr></thead>
+          <tbody>${siMetricRow("Spearman ρ", val, "spearman")}${siMetricRow("Rank error (pts)", val, "rank_mae_pts", true)}${siMetricRow("Label macro-F1", val, "macro_f1")}</tbody>
+        </table></div>
+        ${test ? `<div class="si-table-wrap"><table class="si-table">
+          <thead><tr><th>Test companies (${escapeHtml(policy.test_report_note || "")})</th><th>Hand rule (at approval)</th><th>Learned rule</th><th>Difference</th><th>95% range</th></tr></thead>
+          <tbody>${siMetricRow("Spearman ρ", test, "spearman")}${siMetricRow("Rank error (pts)", test, "rank_mae_pts", true)}${siMetricRow("Label macro-F1", test, "macro_f1")}</tbody>
+        </table></div>` : ""}
+      </details>
       ${canApprove ? `<button id="selfImprovingApprove" class="secondary-action si-approve" type="button">Approve ${escapeHtml(policy.version)} as the active policy</button>` : ""}
     </div>`;
   const approve = $("selfImprovingApprove");
@@ -1699,7 +1815,7 @@ async function runSelfImproving() {
     $("selfImprovingBody").innerHTML = `<p class="si-evidence">${escapeHtml(error.message)}</p>`;
   } finally {
     button.disabled = false;
-    button.textContent = "Self-improving view";
+    button.textContent = "Why this score?";
   }
 }
 
@@ -1766,7 +1882,7 @@ function renderSelfImprovingOverview(data, split, onlyChanged = true) {
       <thead><tr><th>Company</th><th>Current critic</th><th>Self-improving critic</th><th>What actually happened</th></tr></thead>
       <tbody>${rows || `<tr><td colspan="4">No companies.</td></tr>`}</tbody>
     </table></div>
-    <p class="si-evidence">"better"/"worse" shown only when the 95% bootstrap CI of the difference excludes 0 (none for accuracy). ✓ = label matched the realized 60-day volatility + drawdown percentile (30/40/30). Current critic: fixed weights 35/25/15/25, cutoffs 3.5/6.0. Self-improving: learned weights ${escapeHtml(Object.entries(policy.weights || {}).map(([k, v]) => `${k} ${Math.round(v * 100)}%`).join(", "))}.</p>`;
+    <p class="si-evidence">"better"/"worse" shown only when the 95% bootstrap CI of the difference excludes 0 (none for accuracy). ✓ = label matched the realized 60-day volatility + drawdown percentile (30/40/30). Current critic: Bates–Granger weights, labels 30/40/30, applied the same way to every date. Self-improving: learned weights ${escapeHtml(Object.entries(policy.weights || {}).map(([k, v]) => `${k} ${Math.round(v * 100)}%`).join(", "))}.</p>`;
 
   panel.querySelectorAll(".si-toggle button").forEach((b) => b.addEventListener("click", () => runSelfImprovingOverview(b.dataset.split, $("siOnlyChanged").checked)));
   $("siOnlyChanged").addEventListener("change", (e) => renderSelfImprovingOverview(data, split, e.target.checked));
@@ -1800,7 +1916,10 @@ function renderCompanyComparison(row, live, hist) {
   $("selfImprovingBadge").className = `status-pill ${policy.status === "active" ? "risk-low" : "risk-moderate"}`;
 
   const mark = (ok) => (ok ? `<span class="si-ok">✓</span>` : `<span class="si-miss">✗</span>`);
-  const splitName = { train: "used for learning", val: "validation (gate)", test: "test (never used)" };
+  // A training company's rows were learned from only on learning dates; other dates are held out.
+  const rowRole = (h) => (h.split === "test" ? "test company (never used)"
+    : h.purpose && h.purpose !== "learn" ? "held-out date (not used for learning)"
+    : h.split === "val" ? "validation (safety check)" : "used for learning");
   const past = hist.history || [];
   const curRight = past.filter((h) => h.current_right).length;
   const newRight = past.filter((h) => h.learned_right).length;
@@ -1816,12 +1935,12 @@ function renderCompanyComparison(row, live, hist) {
       <td><small>Not known yet: the next 60 trading days</small></td>
     </tr>` : "";
   const pastRows = past.slice().reverse().map((h) => `<tr>
-      <td>${escapeHtml(h.as_of)} <small>${escapeHtml(splitName[h.split] || h.split)}</small></td>
+      <td>${escapeHtml(h.as_of)} <small>${escapeHtml(rowRole(h))}</small></td>
       <td>${fmt(h.current_score, 2)} ${siLabelPill(h.current_label)} ${mark(h.current_right)}</td>
       <td>${fmt(h.learned_score, 2)} ${siLabelPill(h.learned_label)} ${mark(h.learned_right)}</td>
       <td>${siLabelPill(h.realized_label)} <small>${pct(h.realized_pct * 100, 0)} pct</small></td>
     </tr>`).join("");
-  const inSample = past.length && past.every((h) => h.split === "train");
+  const inSample = past.some((h) => h.split === "train" && (h.purpose || "learn") === "learn");
 
   $("selfImprovingBody").innerHTML = `
     ${past.length ? `<div class="si-tiles">
@@ -1833,7 +1952,7 @@ function renderCompanyComparison(row, live, hist) {
       <tbody>${todayRow}${pastRows || `<tr><td colspan="4">${escapeHtml(row.ticker)} has no past dates in the learning ledger.</td></tr>`}</tbody>
     </table></div>
     <p class="si-evidence">✓ = label matched the realized 60-day volatility + drawdown percentile (30/40/30).${inSample
-      ? ` ${escapeHtml(row.ticker)} was one of the companies the policy learned from, so its past rows are in-sample: a fair check needs a held-out company.`
+      ? ` ${escapeHtml(row.ticker)} is one of the companies the learned rule learned from, so rows marked "used for learning" are not a fair test. For a fair check, pick a test company or use "Show all held-out companies".`
       : ""} <button type="button" id="siShowAll" class="link-button">Show all held-out companies</button></p>`;
   $("siShowAll").addEventListener("click", () => runSelfImprovingOverview("test"));
   panel.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1861,7 +1980,7 @@ async function runCompanyComparison() {
     $("selfImprovingBody").innerHTML = `<p class="si-evidence">${escapeHtml(error.message)}</p>`;
   } finally {
     button.disabled = false;
-    button.textContent = "Overall comparison";
+    button.textContent = "Track record";
   }
 }
 

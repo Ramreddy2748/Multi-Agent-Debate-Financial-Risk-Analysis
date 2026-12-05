@@ -1,0 +1,108 @@
+{
+  "created_at": "2026-12-01T08:25:22.351180+00:00",
+  "target": "annualized realized volatility over the next 60 trading days",
+  "label_scheme": "ff_30_40_30_v2",
+  "label_rule": "percentile of forward vol among train tickers on the same date; LOW <= 30th, MODERATE 30th-70th, HIGH > 70th (Fama-French 30/40/30); score = 1 + 9 * percentile",
+  "citations": [
+    "Fama, E. F., & French, K. R. (1993). Common risk factors in the returns on stocks and bonds. Journal of Financial Economics, 33(1), 3-56.",
+    "Ang, A., Hodrick, R. J., Xing, Y., & Zhang, X. (2006). The cross-section of volatility and expected returns. Journal of Finance, 61(1), 259-299.",
+    "Andersen, T. G., Bollerslev, T., Diebold, F. X., & Labys, P. (2003). Modeling and forecasting realized volatility. Econometrica, 71(2), 579-625."
+  ],
+  "prompt_version": "market_pit_v1",
+  "lookback_rows": 60,
+  "horizon_days": 60,
+  "calendar": [
+    "2025-10-03",
+    "2026-10-02",
+    251
+  ],
+  "as_of_dates": {
+    "2025-12-30": {
+      "period": "train_period",
+      "reference_train_tickers": 345,
+      "breakpoints_vol_pct_30_70": [
+        25.62,
+        35.83
+      ],
+      "forward_window": [
+        "2025-12-31",
+        "2026-03-27"
+      ]
+    },
+    "2026-02-12": {
+      "period": "train_period",
+      "reference_train_tickers": 347,
+      "breakpoints_vol_pct_30_70": [
+        25.07,
+        36.66
+      ],
+      "forward_window": [
+        "2026-02-13",
+        "2026-05-11"
+      ]
+    },
+    "2026-03-27": {
+      "period": "train_period",
+      "reference_train_tickers": 347,
+      "breakpoints_vol_pct_30_70": [
+        25.34,
+        38.24
+      ],
+      "forward_window": [
+        "2026-03-30",
+        "2026-06-24"
+      ]
+    },
+    "2026-07-09": {
+      "period": "test_period",
+      "reference_train_tickers": 347,
+      "breakpoints_vol_pct_30_70": [
+        24.34,
+        34.56
+      ],
+      "forward_window": [
+        "2026-07-10",
+        "2026-10-02"
+      ]
+    }
+  },
+  "point_in_time_fixes": [
+    "beta recomputed vs equal-weighted universe over the lookback (Silver beta is an end-of-period snapshot)",
+    "price_vs_52w_high_pct recomputed vs running max close up to as-of (Silver 52w_high is an end-of-period snapshot)"
+  ],
+  "holdout_fingerprint": "94f2aef15b1a15c1",
+  "counts": {
+    "train": 1039,
+    "val": 240,
+    "test": 75,
+    "test_same_period": 225
+  },
+  "label_counts": {
+    "train": {
+      "MODERATE": 416,
+      "LOW": 312,
+      "HIGH": 311
+    },
+    "val": {
+      "MODERATE": 98,
+      "HIGH": 75,
+      "LOW": 67
+    },
+    "test": {
+      "MODERATE": 24,
+      "HIGH": 27,
+      "LOW": 24
+    },
+    "test_same_period": {
+      "MODERATE": 86,
+      "HIGH": 78,
+      "LOW": 61
+    }
+  },
+  "skipped": {
+    "insufficient_history@2025-12-30": 18,
+    "insufficient_history@2026-02-12": 16,
+    "insufficient_history@2026-03-27": 16,
+    "insufficient_history@2026-07-09": 1
+  }
+}
