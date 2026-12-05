@@ -1,0 +1,849 @@
+{
+  "ledger": "ledger_walkforward_mistral.csv",
+  "windows_days": {
+    "all": null,
+    "last_3m": 91,
+    "last_2m": 61,
+    "last_1m": 30
+  },
+  "nw_lags": 5,
+  "folds": [
+    {
+      "test_date": "2026-04-23",
+      "known_dates": [
+        "2026-01-15"
+      ],
+      "n_test": 155,
+      "variants": {
+        "current": {
+          "dates": [],
+          "metrics": {
+            "n": 155,
+            "spearman": 0.6425,
+            "rank_mae_pts": 19.51,
+            "accuracy": 0.4903,
+            "macro_f1": 0.4068
+          }
+        },
+        "all": {
+          "dates": [
+            "2026-01-15"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9977,
+            "sentiment": 0.0023,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8026,
+            "rank_mae_pts": 14.07,
+            "accuracy": 0.6258,
+            "macro_f1": 0.621
+          }
+        },
+        "last_3m": {
+          "dates": [
+            "2026-01-15"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9977,
+            "sentiment": 0.0023,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8026,
+            "rank_mae_pts": 14.07,
+            "accuracy": 0.6258,
+            "macro_f1": 0.621
+          }
+        },
+        "last_2m": {
+          "dates": [
+            "2026-01-15"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9977,
+            "sentiment": 0.0023,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8026,
+            "rank_mae_pts": 14.07,
+            "accuracy": 0.6258,
+            "macro_f1": 0.621
+          }
+        },
+        "last_1m": {
+          "dates": [
+            "2026-01-15"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9977,
+            "sentiment": 0.0023,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8026,
+            "rank_mae_pts": 14.07,
+            "accuracy": 0.6258,
+            "macro_f1": 0.621
+          }
+        }
+      }
+    },
+    {
+      "test_date": "2026-05-07",
+      "known_dates": [
+        "2026-01-15",
+        "2026-01-29"
+      ],
+      "n_test": 155,
+      "variants": {
+        "current": {
+          "dates": [],
+          "metrics": {
+            "n": 155,
+            "spearman": 0.6968,
+            "rank_mae_pts": 18.02,
+            "accuracy": 0.4581,
+            "macro_f1": 0.3831
+          }
+        },
+        "all": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29"
+          ],
+          "weights": {
+            "fundamental": 0.0557,
+            "market": 0.9443,
+            "sentiment": 0.0,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.831,
+            "rank_mae_pts": 13.56,
+            "accuracy": 0.6,
+            "macro_f1": 0.5906
+          }
+        },
+        "last_3m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29"
+          ],
+          "weights": {
+            "fundamental": 0.0557,
+            "market": 0.9443,
+            "sentiment": 0.0,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.831,
+            "rank_mae_pts": 13.56,
+            "accuracy": 0.6,
+            "macro_f1": 0.5906
+          }
+        },
+        "last_2m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29"
+          ],
+          "weights": {
+            "fundamental": 0.0557,
+            "market": 0.9443,
+            "sentiment": 0.0,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.831,
+            "rank_mae_pts": 13.56,
+            "accuracy": 0.6,
+            "macro_f1": 0.5906
+          }
+        },
+        "last_1m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29"
+          ],
+          "weights": {
+            "fundamental": 0.0557,
+            "market": 0.9443,
+            "sentiment": 0.0,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.831,
+            "rank_mae_pts": 13.56,
+            "accuracy": 0.6,
+            "macro_f1": 0.5906
+          }
+        }
+      }
+    },
+    {
+      "test_date": "2026-05-21",
+      "known_dates": [
+        "2026-01-15",
+        "2026-01-29",
+        "2026-02-13"
+      ],
+      "n_test": 155,
+      "variants": {
+        "current": {
+          "dates": [],
+          "metrics": {
+            "n": 155,
+            "spearman": 0.6892,
+            "rank_mae_pts": 18.32,
+            "accuracy": 0.471,
+            "macro_f1": 0.3853
+          }
+        },
+        "all": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13"
+          ],
+          "weights": {
+            "fundamental": 0.0039,
+            "market": 0.9948,
+            "sentiment": 0.0,
+            "macro": 0.0013
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8311,
+            "rank_mae_pts": 13.55,
+            "accuracy": 0.6645,
+            "macro_f1": 0.6613
+          }
+        },
+        "last_3m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13"
+          ],
+          "weights": {
+            "fundamental": 0.0039,
+            "market": 0.9948,
+            "sentiment": 0.0,
+            "macro": 0.0013
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8311,
+            "rank_mae_pts": 13.55,
+            "accuracy": 0.6645,
+            "macro_f1": 0.6613
+          }
+        },
+        "last_2m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13"
+          ],
+          "weights": {
+            "fundamental": 0.0039,
+            "market": 0.9948,
+            "sentiment": 0.0,
+            "macro": 0.0013
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8311,
+            "rank_mae_pts": 13.55,
+            "accuracy": 0.6645,
+            "macro_f1": 0.6613
+          }
+        },
+        "last_1m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13"
+          ],
+          "weights": {
+            "fundamental": 0.0039,
+            "market": 0.9948,
+            "sentiment": 0.0,
+            "macro": 0.0013
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8311,
+            "rank_mae_pts": 13.55,
+            "accuracy": 0.6645,
+            "macro_f1": 0.6613
+          }
+        }
+      }
+    },
+    {
+      "test_date": "2026-06-04",
+      "known_dates": [
+        "2026-01-15",
+        "2026-01-29",
+        "2026-02-13",
+        "2026-02-26"
+      ],
+      "n_test": 155,
+      "variants": {
+        "current": {
+          "dates": [],
+          "metrics": {
+            "n": 155,
+            "spearman": 0.6916,
+            "rank_mae_pts": 17.93,
+            "accuracy": 0.4839,
+            "macro_f1": 0.3947
+          }
+        },
+        "all": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13",
+            "2026-02-26"
+          ],
+          "weights": {
+            "fundamental": 0.0049,
+            "market": 0.9939,
+            "sentiment": 0.0,
+            "macro": 0.0012
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8542,
+            "rank_mae_pts": 12.27,
+            "accuracy": 0.6452,
+            "macro_f1": 0.6354
+          }
+        },
+        "last_3m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13",
+            "2026-02-26"
+          ],
+          "weights": {
+            "fundamental": 0.0049,
+            "market": 0.9939,
+            "sentiment": 0.0,
+            "macro": 0.0012
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8542,
+            "rank_mae_pts": 12.27,
+            "accuracy": 0.6452,
+            "macro_f1": 0.6354
+          }
+        },
+        "last_2m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13",
+            "2026-02-26"
+          ],
+          "weights": {
+            "fundamental": 0.0049,
+            "market": 0.9939,
+            "sentiment": 0.0,
+            "macro": 0.0012
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8542,
+            "rank_mae_pts": 12.27,
+            "accuracy": 0.6452,
+            "macro_f1": 0.6354
+          }
+        },
+        "last_1m": {
+          "dates": [
+            "2026-01-29",
+            "2026-02-13",
+            "2026-02-26"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9972,
+            "sentiment": 0.0,
+            "macro": 0.0028
+          },
+          "metrics": {
+            "n": 155,
+            "spearman": 0.8525,
+            "rank_mae_pts": 12.56,
+            "accuracy": 0.6774,
+            "macro_f1": 0.6772
+          }
+        }
+      }
+    },
+    {
+      "test_date": "2026-06-18",
+      "known_dates": [
+        "2026-01-15",
+        "2026-01-29",
+        "2026-02-13",
+        "2026-02-26",
+        "2026-03-16"
+      ],
+      "n_test": 156,
+      "variants": {
+        "current": {
+          "dates": [],
+          "metrics": {
+            "n": 156,
+            "spearman": 0.6674,
+            "rank_mae_pts": 18.12,
+            "accuracy": 0.4808,
+            "macro_f1": 0.3812
+          }
+        },
+        "all": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13",
+            "2026-02-26",
+            "2026-03-16"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9908,
+            "sentiment": 0.0,
+            "macro": 0.0092
+          },
+          "metrics": {
+            "n": 156,
+            "spearman": 0.8279,
+            "rank_mae_pts": 12.87,
+            "accuracy": 0.6474,
+            "macro_f1": 0.639
+          }
+        },
+        "last_3m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13",
+            "2026-02-26",
+            "2026-03-16"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9908,
+            "sentiment": 0.0,
+            "macro": 0.0092
+          },
+          "metrics": {
+            "n": 156,
+            "spearman": 0.8279,
+            "rank_mae_pts": 12.87,
+            "accuracy": 0.6474,
+            "macro_f1": 0.639
+          }
+        },
+        "last_2m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13",
+            "2026-02-26",
+            "2026-03-16"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9908,
+            "sentiment": 0.0,
+            "macro": 0.0092
+          },
+          "metrics": {
+            "n": 156,
+            "spearman": 0.8279,
+            "rank_mae_pts": 12.87,
+            "accuracy": 0.6474,
+            "macro_f1": 0.639
+          }
+        },
+        "last_1m": {
+          "dates": [
+            "2026-02-26",
+            "2026-03-16"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9046,
+            "sentiment": 0.0,
+            "macro": 0.0954
+          },
+          "metrics": {
+            "n": 156,
+            "spearman": 0.8302,
+            "rank_mae_pts": 12.92,
+            "accuracy": 0.6667,
+            "macro_f1": 0.6558
+          }
+        }
+      }
+    },
+    {
+      "test_date": "2026-07-09",
+      "known_dates": [
+        "2026-01-15",
+        "2026-01-29",
+        "2026-02-13",
+        "2026-02-26",
+        "2026-03-16",
+        "2026-03-30",
+        "2026-04-09"
+      ],
+      "n_test": 156,
+      "variants": {
+        "current": {
+          "dates": [],
+          "metrics": {
+            "n": 156,
+            "spearman": 0.6321,
+            "rank_mae_pts": 18.45,
+            "accuracy": 0.4295,
+            "macro_f1": 0.3335
+          }
+        },
+        "all": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13",
+            "2026-02-26",
+            "2026-03-16",
+            "2026-03-30",
+            "2026-04-09"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9946,
+            "sentiment": 0.0043,
+            "macro": 0.001
+          },
+          "metrics": {
+            "n": 156,
+            "spearman": 0.7605,
+            "rank_mae_pts": 15.2,
+            "accuracy": 0.5577,
+            "macro_f1": 0.5487
+          }
+        },
+        "last_3m": {
+          "dates": [
+            "2026-01-15",
+            "2026-01-29",
+            "2026-02-13",
+            "2026-02-26",
+            "2026-03-16",
+            "2026-03-30",
+            "2026-04-09"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9946,
+            "sentiment": 0.0043,
+            "macro": 0.001
+          },
+          "metrics": {
+            "n": 156,
+            "spearman": 0.7605,
+            "rank_mae_pts": 15.2,
+            "accuracy": 0.5577,
+            "macro_f1": 0.5487
+          }
+        },
+        "last_2m": {
+          "dates": [
+            "2026-02-13",
+            "2026-02-26",
+            "2026-03-16",
+            "2026-03-30",
+            "2026-04-09"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.9871,
+            "sentiment": 0.0129,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 156,
+            "spearman": 0.7561,
+            "rank_mae_pts": 15.45,
+            "accuracy": 0.6218,
+            "macro_f1": 0.6291
+          }
+        },
+        "last_1m": {
+          "dates": [
+            "2026-03-16",
+            "2026-03-30",
+            "2026-04-09"
+          ],
+          "weights": {
+            "fundamental": 0.0,
+            "market": 0.981,
+            "sentiment": 0.019,
+            "macro": 0.0
+          },
+          "metrics": {
+            "n": 156,
+            "spearman": 0.7511,
+            "rank_mae_pts": 15.64,
+            "accuracy": 0.6282,
+            "macro_f1": 0.6358
+          }
+        }
+      }
+    }
+  ],
+  "summary": {
+    "current": {
+      "n_dates": 6,
+      "spearman": 0.6699,
+      "rank_mae_pts": 18.3917,
+      "accuracy": 0.4689,
+      "macro_f1": 0.3808
+    },
+    "all": {
+      "n_dates": 6,
+      "spearman": 0.8179,
+      "rank_mae_pts": 13.5867,
+      "accuracy": 0.6234,
+      "macro_f1": 0.616
+    },
+    "last_3m": {
+      "n_dates": 6,
+      "spearman": 0.8179,
+      "rank_mae_pts": 13.5867,
+      "accuracy": 0.6234,
+      "macro_f1": 0.616
+    },
+    "last_2m": {
+      "n_dates": 6,
+      "spearman": 0.8171,
+      "rank_mae_pts": 13.6283,
+      "accuracy": 0.6341,
+      "macro_f1": 0.6294
+    },
+    "last_1m": {
+      "n_dates": 6,
+      "spearman": 0.8164,
+      "rank_mae_pts": 13.7167,
+      "accuracy": 0.6438,
+      "macro_f1": 0.6403
+    }
+  },
+  "dm_tests": {
+    "all_vs_current": {
+      "spearman": {
+        "n": 6,
+        "mean": 0.1479,
+        "stat": 55.485,
+        "p_value": 0.0
+      },
+      "rank_mae_pts": {
+        "n": 6,
+        "mean": 4.805,
+        "stat": 22.236,
+        "p_value": 0.0
+      },
+      "accuracy": {
+        "n": 6,
+        "mean": 0.1545,
+        "stat": 30.512,
+        "p_value": 0.0
+      },
+      "macro_f1": {
+        "n": 6,
+        "mean": 0.2352,
+        "stat": 38.893,
+        "p_value": 0.0
+      }
+    },
+    "last_3m_vs_current": {
+      "spearman": {
+        "n": 6,
+        "mean": 0.1479,
+        "stat": 55.485,
+        "p_value": 0.0
+      },
+      "rank_mae_pts": {
+        "n": 6,
+        "mean": 4.805,
+        "stat": 22.236,
+        "p_value": 0.0
+      },
+      "accuracy": {
+        "n": 6,
+        "mean": 0.1545,
+        "stat": 30.512,
+        "p_value": 0.0
+      },
+      "macro_f1": {
+        "n": 6,
+        "mean": 0.2352,
+        "stat": 38.893,
+        "p_value": 0.0
+      }
+    },
+    "last_2m_vs_current": {
+      "spearman": {
+        "n": 6,
+        "mean": 0.1472,
+        "stat": 48.379,
+        "p_value": 0.0
+      },
+      "rank_mae_pts": {
+        "n": 6,
+        "mean": 4.7633,
+        "stat": 19.302,
+        "p_value": 0.0
+      },
+      "accuracy": {
+        "n": 6,
+        "mean": 0.1652,
+        "stat": 20.5,
+        "p_value": 0.0
+      },
+      "macro_f1": {
+        "n": 6,
+        "mean": 0.2486,
+        "stat": 19.537,
+        "p_value": 0.0
+      }
+    },
+    "last_1m_vs_current": {
+      "spearman": {
+        "n": 6,
+        "mean": 0.1465,
+        "stat": 42.33,
+        "p_value": 0.0
+      },
+      "rank_mae_pts": {
+        "n": 6,
+        "mean": 4.675,
+        "stat": 17.293,
+        "p_value": 0.0
+      },
+      "accuracy": {
+        "n": 6,
+        "mean": 0.1748,
+        "stat": 15.512,
+        "p_value": 0.0
+      },
+      "macro_f1": {
+        "n": 6,
+        "mean": 0.2595,
+        "stat": 16.149,
+        "p_value": 0.0
+      }
+    },
+    "last_3m_vs_all": {
+      "spearman": {
+        "n": 6,
+        "mean": 0.0,
+        "stat": 0.0,
+        "p_value": 1.0
+      },
+      "rank_mae_pts": {
+        "n": 6,
+        "mean": 0.0,
+        "stat": 0.0,
+        "p_value": 1.0
+      },
+      "accuracy": {
+        "n": 6,
+        "mean": 0.0,
+        "stat": 0.0,
+        "p_value": 1.0
+      },
+      "macro_f1": {
+        "n": 6,
+        "mean": 0.0,
+        "stat": 0.0,
+        "p_value": 1.0
+      }
+    },
+    "last_2m_vs_all": {
+      "spearman": {
+        "n": 6,
+        "mean": -0.0007,
+        "stat": -1.279,
+        "p_value": 0.257
+      },
+      "rank_mae_pts": {
+        "n": 6,
+        "mean": -0.0417,
+        "stat": -1.279,
+        "p_value": 0.257
+      },
+      "accuracy": {
+        "n": 6,
+        "mean": 0.0107,
+        "stat": 1.279,
+        "p_value": 0.257
+      },
+      "macro_f1": {
+        "n": 6,
+        "mean": 0.0134,
+        "stat": 1.279,
+        "p_value": 0.257
+      }
+    },
+    "last_1m_vs_all": {
+      "spearman": {
+        "n": 6,
+        "mean": -0.0015,
+        "stat": -1.324,
+        "p_value": 0.2428
+      },
+      "rank_mae_pts": {
+        "n": 6,
+        "mean": -0.13,
+        "stat": -1.986,
+        "p_value": 0.1038
+      },
+      "accuracy": {
+        "n": 6,
+        "mean": 0.0203,
+        "stat": 1.863,
+        "p_value": 0.1215
+      },
+      "macro_f1": {
+        "n": 6,
+        "mean": 0.0243,
+        "stat": 1.865,
+        "p_value": 0.1212
+      }
+    }
+  }
+}

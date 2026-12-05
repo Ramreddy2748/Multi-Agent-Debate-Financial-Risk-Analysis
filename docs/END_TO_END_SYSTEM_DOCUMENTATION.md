@@ -27,7 +27,7 @@ It produces research-oriented risk guidance, not guaranteed investment advice. I
 5. Critic/orchestrator reasoning: comparison, contradiction detection, synthesis, and human-review flags.
 6. Self-improving critic: weights learned from what really happened to past predictions, gated and human-approved (section 27).
 
-Section 27 answers the common questions: how the models were evaluated, where each risk score comes from, how LOW / MODERATE / HIGH are assigned, and what the self-improving critic does and whether it improved.
+Section 27 answers the common questions: how the models were evaluated, where each risk score comes from, how LOW / MODERATE / HIGH are assigned, and what the self-improving critic does and whether it improved. Section 28 works every formula through on a real Apple run.
 
 The final output contains a 1-10 score, LOW/MODERATE/HIGH label, confidence, evidence, risk drivers, offsets, provenance, freshness, and fallback disclosures.
 
@@ -1151,14 +1151,46 @@ Each policy records which market input it was learned on, and the app feeds it t
 
 ### 27.5 Why does the learned critic trust the market agent almost entirely?
 
-Correlation of each agent's score with the real outcome, per date, on the learning dates (v1 ledger, market = volatility percentile):
+**Each agent evaluated alone, against the same truth.** Every agent is scored on the same company-dates, against the same real outcome (60-day volatility + drawdown percentile, labelled 30/40/30), with the same metrics. That makes the four agents directly comparable. Formulas are in 28.9.
 
-| Agent | Spearman with outcome |
-|---|---:|
-| Market | 0.77 |
-| Macro | 0.26 |
-| Sentiment | 0.07 |
-| Fundamental | 0.01 |
+**Summary: final test, 75 companies.** These are the test companies of the fixed split (15% of the universe), scored on 2026-07-09 with data up to that date only. Each is compared with what really happened over the next 60 trading days. None of them was used for training or learning.
+
+| Agent | Model (LLM) | Ranking (Spearman ρ, higher is better) | Rank error (pts, lower is better) | Label accuracy |
+|---|---|---:|---:|---:|
+| Market | Mistral 7B Instruct v0.3 + QLoRA (Hugging Face endpoint) | **0.82** | **13.6** | **0.67** |
+| Macro | Phi-4-mini-instruct + LoRA (sector volatility forecast) | 0.44 | 23.4 | 0.51 |
+| Fundamental | FinBERT fine-tuned on SEC financials | 0.07 | 31.5 | 0.36 |
+| Sentiment | ProsusAI/FinBERT (pretrained, on news headlines) | −0.14 | 36.0 | 0.28 |
+
+Label accuracy here is rank-label accuracy: each agent is labelled by its own ranking (bottom 30% LOW, top 30% HIGH), so differences in the agents' own cut-offs do not affect the comparison. The full tables below add validation, the agents' own-label accuracy, macro F1 and coverage.
+
+| Metric | What it measures | Fair across agents because |
+|---|---|---|
+| Spearman ρ | ranks companies safest → riskiest correctly | uses only the order of scores, so each agent's scale does not matter |
+| Rank MAE (pts) | average gap between the agent's rank and the true rank | same reason |
+| Rank-label accuracy | label each agent by its own rank (bottom 30% LOW, top 30% HIGH), then compare with the true label | removes the effect of each agent's own cut-offs |
+| Own-label accuracy / macro F1 | the agent's own LOW / MODERATE / HIGH vs the truth | shows what the agent's card would get right |
+| Coverage | share of rows where the agent produced a score | — |
+
+Validation (320 company-dates on the learning dates):
+
+| Agent | Model (LLM) | Spearman ρ | Rank MAE | Rank-label acc. | Own-label acc. | Macro F1 | Coverage |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Market | Mistral 7B Instruct v0.3 + QLoRA (Hugging Face endpoint) | **0.78** | **14.7** | 0.64 | 0.66 | 0.65 | 99% |
+| Macro | Phi-4-mini-instruct + LoRA (sector volatility forecast) | 0.25 | 27.6 | 0.43 | 0.39 | 0.31 | 100% |
+| Sentiment | ProsusAI/FinBERT (pretrained, on news headlines) | 0.06 | 32.8 | 0.34 | 0.36 | 0.29 | 100% |
+| Fundamental | FinBERT fine-tuned on SEC financials (models/fundamental_agent_finbert) | 0.04 | 31.7 | 0.38 | 0.33 | 0.24 | 100% |
+
+Final test (75 companies at 2026-07-09, never used for learning):
+
+| Agent | Model (LLM) | Spearman ρ | Rank MAE | Rank-label acc. | Own-label acc. | Macro F1 | Coverage |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Market | Mistral 7B Instruct v0.3 + QLoRA (Hugging Face endpoint) | **0.82** | **13.6** | **0.67** | 0.57 | 0.56 | 96% |
+| Macro | Phi-4-mini-instruct + LoRA (sector volatility forecast) | 0.44 | 23.4 | 0.51 | 0.39 | 0.35 | 100% |
+| Sentiment | ProsusAI/FinBERT (pretrained, on news headlines) | -0.14 | 36.0 | 0.28 | 0.40 | 0.21 | 100% |
+| Fundamental | FinBERT fine-tuned on SEC financials (models/fundamental_agent_finbert) | 0.07 | 31.5 | 0.36 | 0.44 | 0.28 | 100% |
+
+Every score is a model output: fundamental 2,486 / 2,512 FinBERT (26 fallbacks), sentiment 2,510 FinBERT (2 with no news), macro 2,512 Phi-4-mini.
 
 The learner keeps what predicts the outcome. The outcome is 60-day price risk, and recent volatility is a strong predictor of near-term volatility (Andersen et al. 2003). So both v1 and v2 put about 99% of the weight on market.
 
@@ -1191,6 +1223,7 @@ All numbers compare against real outcomes. Validation has 320 company-dates and 
 **Reading the table**
 - **Both learned policies clearly beat the fixed weights.** For v2 on validation, the Spearman gain is +0.13 with a 95% interval of [0.06, 0.20], and macro F1 rises by 0.26.
 - **v1 and v2 are statistically equal.** With 75 test companies, a few points of difference is within noise. v2's advantage is that it learned from the same Mistral score the app displays.
+- **The gain holds over time.** In a walk-forward test over 6 later dates, learning only from the past each time, self-improving beat the fixed weights on every date: +0.15 Spearman, Diebold–Mariano p < 0.001. See section 27.9.
 
 **Notes**
 - The "current critic" column is the fixed-weight formula only. The Claude debate was not re-run on 2,512 rows because of cost.
@@ -1213,4 +1246,378 @@ python3 -m agents.learning.policy rollback --yes            # undo
 ~~~
 
 `learn` writes data/learning/policies/candidate.json and candidate_report.md. Nothing changes in the app until a person promotes the candidate.
+
+### 27.8 All evaluation results in one place
+
+There are two kinds of evaluation:
+
+- **A. Model evaluation.** Each agent's model is tested on its own task and its own held-out data, during model development.
+- **B. Common-outcome evaluation.** All agents and critics are tested on the same companies against the same real outcome: 60-day volatility + drawdown, labelled 30/40/30. Only B compares agents directly with each other.
+
+**Table A: each agent's model on its own test**
+
+| Agent | Model (LLM) | Task it was tested on | Test data | n | Accuracy | Macro F1 | Spearman ρ | Other |
+|---|---|---|---|---:|---:|---:|---:|---|
+| Market | **Mistral 7B Instruct v0.3 + QLoRA** (used in app) | rank companies by next-60-day realized volatility; label 30/40/30 | 75 test companies, unseen company and period | 74 | 0.595 | 0.561 | **0.924** | percentile MAE 14.9 pts; valid output 98.7% |
+| Market | Phi-4-mini QLoRA (compared) | same | same | 75 | **0.760** | **0.760** | 0.887 | percentile MAE 13.5 pts |
+| Market | Qwen 2.5 1.5B QLoRA (compared) | same | same | 75 | 0.733 | 0.729 | 0.889 | percentile MAE 13.0 pts |
+| Market | none: past 60-day volatility (baseline) | same | same | 75 | 0.733 | 0.734 | 0.900 | percentile MAE **10.1** pts |
+| Fundamental | **FinBERT fine-tuned** on SEC financials | classify fundamental risk LOW / MODERATE / HIGH | validation split, grouped by company | 103 | 0.573 | 0.405 | — | eval loss 0.968 |
+| Macro | **Phi-4-mini-instruct + LoRA** | forecast sector ETF next-60-day volatility; label by training terciles | test years 2022-2024 | 396 | 0.596 | 0.595 | 0.780 | volatility MAE 3.37 pp; within-sector ρ 0.72 |
+| Macro | same | same | after the data cutoff (newest rows) | 198 | 0.338 | 0.311 | 0.432 | volatility MAE 5.52 pp |
+| Sentiment | **ProsusAI/FinBERT** (pretrained) | headline positive / neutral / negative | no labelled headline set exists | — | — | — | — | evaluated only in Table B |
+
+Sources:
+- data/reports/market_model_comparison.md
+- models/fundamental_agent_finbert/training_metrics.json
+- agents/macro/macro_v2/metrics.json
+
+Table A rows are not comparable across agents, because each agent has a different task and different test data.
+
+Why some cells are "—":
+- **Fundamental Spearman.** FinBERT is a classifier and its truth is a label (LOW / MODERATE / HIGH), not a continuous risk value, so there is nothing to rank against. Its ranking ability on real outcomes is in Table B.
+- **Sentiment, all metrics.** ProsusAI/FinBERT was used as published, not fine-tuned by us, and the project has no hand-labelled financial headlines to test it on. Its usefulness for risk is measured only in Table B.
+**Table B: all four agents on the same real outcome**
+
+Final test: 75 companies at 2026-07-09. Validation: 320 company-dates.
+
+| Agent | Model (LLM) | Spearman ρ (test) | Spearman ρ (val) | Rank error, pts (test) | Rank-label accuracy (test) | Own-label accuracy (test) | Macro F1 (test) |
+|---|---|---:|---:|---:|---:|---:|---:|
+| Market | Mistral 7B Instruct v0.3 + QLoRA | **0.82** | **0.78** | **13.6** | **0.67** | **0.57** | **0.56** |
+| Macro | Phi-4-mini-instruct + LoRA | 0.44 | 0.25 | 23.4 | 0.51 | 0.39 | 0.35 |
+| Fundamental | FinBERT fine-tuned | 0.07 | 0.04 | 31.5 | 0.36 | 0.44 | 0.28 |
+| Sentiment | ProsusAI/FinBERT | −0.14 | 0.06 | 36.0 | 0.28 | 0.40 | 0.21 |
+
+**Table C: current critic vs self-improving critic (v1, v2)**
+
+Same rows, same truth. The current critic uses the Mistral market card, as in the app. Intervals are 95% bootstrap intervals of the difference from the current critic, resampling companies.
+
+| Metric | Split | Current critic (fixed weights) | Self-improving v1 | Self-improving v2 | v2 − current, 95% interval |
+|---|---|---:|---:|---:|---|
+| Spearman ρ (higher is better) | validation (320) | 0.648 | **0.783** | 0.779 | +0.131 [+0.064, +0.205] |
+| | test (75) | 0.721 | 0.767 | **0.828** | +0.107 [−0.006, +0.234] |
+| Rank error, pts (lower is better) | validation | 19.23 | **14.55** | 14.88 | −4.35 [−6.50, −2.18] |
+| | test | 15.58 | 15.10 | **13.27** | −2.31 [−5.69, +1.25] |
+| Label accuracy | validation | 0.475 | 0.653 | **0.666** | +0.191 |
+| | test | 0.507 | **0.613** | 0.587 | +0.080 |
+| Macro F1 | validation | 0.410 | 0.658 | **0.671** | +0.261 [+0.186, +0.334] |
+| | test | 0.381 | **0.628** | 0.580 | +0.198 [+0.062, +0.320] |
+| Cases sent to human review | validation | almost all (any label disagreement) | 24% | 20% | — |
+| | test | almost all | 19% | 21% | — |
+| Label accuracy: flagged vs not flagged | validation | — | 0.50 vs 0.70 | 0.59 vs 0.68 | — |
+| | test | — | 0.43 vs 0.66 | 0.50 vs 0.61 | — |
+| Gate (validation) | | — | passed | passed | — |
+| Weights | | 35 / 25 / 15 / 25 | market 99% | market 99% | — |
+| Market input | | Mistral card | volatility percentile | Mistral card | — |
+
+**How to read Table C**
+
+- **Both learned critics beat the fixed-weight critic on validation.** Every interval there excludes 0.
+- **On the 75-company test, v2 improves macro F1 clearly**, with an interval of [+0.06, +0.32]. Its ranking gain (+0.11) is large, but the interval just touches 0 because 75 companies is a small test.
+- **v1 vs v2:** v1 is slightly better on test labels and v2 on test ranking. The differences are within noise.
+- **Review flags work as intended.** Flagged cases really are less accurate than unflagged ones, and only about 20% of cases go to a human, instead of almost all.
+- **About the current-critic column.** It is the fixed-weight formula. The Claude debate step was not re-run on these rows because of cost. On v1's ledger, where the market input is the volatility percentile, the current critic scores validation ρ 0.676 and accuracy 0.484, and test ρ 0.767 and accuracy 0.587.
+
+### 27.9 Stronger test: walk-forward over time
+
+Tables A to C test on one future date (2026-07-09). One date can be lucky. To check that the gain holds over time, we re-ran the learning as it would have run in real life: on each test date it could use only what was known on that date.
+
+**Setup (rolling-origin evaluation, Tashman 2000)**
+
+- **Ledger.** 13 as-of dates, two weeks apart, from 2026-01-15 to 2026-07-09. That is 6,531 company-date rows: about 502 companies per date. The market column holds the live Mistral card score, with 55 rows missing an answer (new spin-offs with too little price history).
+- **What "known" means.** A ledger date counts as known on test date *t* only if its 60-trading-day outcome window closed on or before *t*. The first test date with any known history is therefore 2026-04-23, which leaves **6 test dates**: Apr 23, May 7, May 21, Jun 4, Jun 18 and Jul 9.
+- **No leakage.** On each test date the critic learns from **training companies** on known dates only, and is scored on the **validation + test companies** on that date: companies it never learned from, in a period it never saw. The company split is the same 70/15/15 split (fingerprint `94f2aef15b1a15c1`).
+- **Learning procedure.** The same as section 27.4: isotonic calibration, simplex weights, and a ridge chosen by company-grouped cross-validation, refit from scratch on every test date.
+
+**Variants**
+
+| Variant | Learns from |
+|---|---|
+| Current critic | nothing: fixed weights 35 / 25 / 15 / 25 |
+| All history | every known date |
+| Last 3 / 2 / 1 months | known dates within 3, 2 or 1 months of the newest known date |
+
+A short window adapts faster when the market changes, but has less data. Which works better is an empirical question (Pesaran & Timmermann 2007; concept drift, Gama et al. 2014).
+
+**Significance test.** We compare per-date metrics with the Diebold–Mariano test (Diebold & Mariano 1995), using the Harvey–Leybourne–Newbold small-sample correction (1997). The variance is Newey–West with 5 lags, because neighbouring test dates have overlapping 60-day outcome windows. See section 28.9 for the formula.
+
+**Table D: walk-forward results, Mistral market card (mean over 6 test dates)**
+
+| Variant | Spearman ρ | Rank error (pts) | Label accuracy | Macro F1 |
+|---|---:|---:|---:|---:|
+| Current critic (fixed weights) | 0.670 | 18.39 | 0.469 | 0.381 |
+| Self-improving, all history | **0.818** | **13.59** | 0.623 | 0.616 |
+| Self-improving, last 3 months | 0.818 | 13.59 | 0.623 | 0.616 |
+| Self-improving, last 2 months | 0.817 | 13.63 | 0.634 | 0.629 |
+| Self-improving, last 1 month | 0.816 | 13.72 | **0.644** | **0.640** |
+
+**Table E: Diebold–Mariano tests, Mistral ledger** (mean per-date gain, oriented so that positive is better; p-value in brackets)
+
+| Comparison | Spearman ρ | Rank error | Label accuracy | Macro F1 |
+|---|---|---|---|---|
+| All history vs current | +0.148 (p < 0.001) | +4.81 (p < 0.001) | +0.154 (p < 0.001) | +0.235 (p < 0.001) |
+| Last 2 months vs current | +0.147 (p < 0.001) | +4.76 (p < 0.001) | +0.165 (p < 0.001) | +0.249 (p < 0.001) |
+| Last 1 month vs current | +0.146 (p < 0.001) | +4.68 (p < 0.001) | +0.175 (p < 0.001) | +0.260 (p < 0.001) |
+| Last 2 months vs all history | −0.001 (p = 0.26) | −0.04 (p = 0.26) | +0.011 (p = 0.26) | +0.013 (p = 0.26) |
+| Last 1 month vs all history | −0.002 (p = 0.24) | −0.13 (p = 0.10) | +0.020 (p = 0.12) | +0.024 (p = 0.12) |
+
+"Last 3 months" is left out of Table E because it used exactly the same dates as "all history" on every test date, so the difference is 0.
+
+**Table F: Spearman ρ on each test date, Mistral ledger**
+
+| Test date | Known learning dates | Current | All history | Last 2 months | Last 1 month |
+|---|---|---:|---:|---:|---:|
+| 2026-04-23 | Jan 15 (1) | 0.642 | 0.803 | 0.803 | 0.803 |
+| 2026-05-07 | Jan 15 → Jan 29 (2) | 0.697 | 0.831 | 0.831 | 0.831 |
+| 2026-05-21 | Jan 15 → Feb 13 (3) | 0.689 | 0.831 | 0.831 | 0.831 |
+| 2026-06-04 | Jan 15 → Feb 26 (4) | 0.692 | 0.854 | 0.854 | 0.853 |
+| 2026-06-18 | Jan 15 → Mar 16 (5) | 0.667 | 0.828 | 0.828 | 0.830 |
+| 2026-07-09 | Jan 15 → Apr 9 (7) | 0.632 | 0.760 | 0.756 | 0.751 |
+
+**Robustness: same test with the volatility-rule market input** (no LLM in the market column)
+
+| Variant | Spearman ρ | Rank error (pts) | Label accuracy | Macro F1 |
+|---|---:|---:|---:|---:|
+| Current critic | 0.723 | 16.57 | 0.516 | 0.440 |
+| Self-improving, all history | **0.825** | 13.30 | **0.699** | **0.705** |
+| Self-improving, last 1 month | 0.824 | 13.36 | 0.694 | 0.700 |
+
+Here too, self-improving beats current on every metric (p < 0.001), and the window length makes no significant difference (p ≥ 0.09).
+
+**What this shows**
+
+1. **The gain holds over time.** The self-improving critic beat the fixed-weight critic on **all 6 test dates**: about +0.15 in Spearman ρ, 4.8 points less rank error, and +0.15 to +0.18 in label accuracy. It was learned only from the past and scored only on unseen companies.
+2. **Recent-only learning did not clearly help.** "Last 1 month" got labels slightly more often right (+2 points), but its ranking was slightly worse, and neither difference is significant. With only about 3 months of known history, "last 3 months" equals "all history". **Decision: keep learning from all history**, and recheck once more history exists.
+3. **The result does not depend on Mistral.** With the free volatility-rule market input the picture is the same.
+
+**Limitations**
+
+- **Only 6 test dates, and they overlap** (60-day outcomes, two weeks apart). The very small p-values mean "consistent on every date", not an exact error rate. The Newey–West variance partly corrects for the overlap.
+- **The learned weights still put almost all the weight on the market agent** (section 27.5). This test shows that the learned critic generalises over time. It does not show that fundamental or sentiment add predictive value.
+- **Every test date falls in Apr–Jul 2026**, one market regime. A stressed period could behave differently (regime switching: Hamilton 1989).
+- **Rerun as time passes.** Each two weeks of new prices adds a test date. Mistral calls are needed only for the new dates.
+
+**Reproduce**
+
+~~~bash
+python3 -m agents.learning.ledger build --walk-forward --ledger data/learning/ledger_walkforward.csv --dates 2026-01-15 2026-01-29 ... 2026-07-09
+python3 -m agents.learning.market_mistral fetch --dates 2026-01-29 2026-02-26 ... --max-minutes 45
+python3 -m agents.learning.market_mistral build --ledger data/learning/ledger_walkforward.csv --out data/learning/ledger_walkforward_mistral.csv
+python3 -m agents.learning.walk_forward --ledger data/learning/ledger_walkforward_mistral.csv --name mistral
+python3 -m agents.learning.walk_forward --ledger data/learning/ledger_walkforward.csv --name rule
+~~~
+
+Full reports: data/reports/walk_forward_mistral.md and data/reports/walk_forward_rule.md (JSON alongside).
+
+**References for this section**
+
+- Tashman, L. J. (2000). Out-of-sample tests of forecasting accuracy: an analysis and review. *International Journal of Forecasting*, 16(4), 437–450.
+- Diebold, F. X., & Mariano, R. S. (1995). Comparing predictive accuracy. *Journal of Business & Economic Statistics*, 13(3), 253–263.
+- Harvey, D., Leybourne, S., & Newbold, P. (1997). Testing the equality of prediction mean squared errors. *International Journal of Forecasting*, 13(2), 281–291.
+- Newey, W. K., & West, K. D. (1987). A simple, positive semi-definite, heteroskedasticity and autocorrelation consistent covariance matrix. *Econometrica*, 55(3), 703–708.
+- Pesaran, M. H., & Timmermann, A. (2007). Selection of estimation window in the presence of breaks. *Journal of Econometrics*, 137(1), 134–161.
+- Gama, J., Žliobaitė, I., Bifet, A., Pechenizkiy, M., & Bouchachia, A. (2014). A survey on concept drift adaptation. *ACM Computing Surveys*, 46(4), 44.
+- Hamilton, J. D. (1989). A new approach to the economic analysis of nonstationary time series and the business cycle. *Econometrica*, 57(2), 357–384.
+
+---
+
+## 28. The Math, with Worked Proofs
+
+Every formula below is checked against a real run: **Apple (AAPL), saved verdict data/verdicts/AAPL_risk_verdict.json, 2026-12-02**. Each final number matches what the app produced.
+
+All scores are on a 1-10 scale (1 = lowest risk). Percentiles are between 0 and 1.
+
+### 28.1 Score ↔ percentile and the 30/40/30 label
+
+~~~text
+percentile of x among n reference values = ((number below x) + (number below or equal to x)) / 2 / n
+score       = 1 + 9 × percentile
+percentile  = (score − 1) / 9
+label       = LOW if percentile ≤ 0.30, MODERATE if ≤ 0.70, else HIGH
+~~~
+
+In score units the cut-offs are 1 + 9 × 0.30 = **3.7** and 1 + 9 × 0.70 = **7.3**.
+
+### 28.2 Market agent (Mistral card)
+
+AAPL inputs: Mistral raw score 4.1; AAPL's past 60-day volatility ranked at percentile 0.3032 among training companies.
+
+**Step 1: convert Mistral's score back to a percentile.** The adapter was trained on the v1 scale, which maps percentile 1/3 → 3.5 and 2/3 → 6.0. Its exact inverse is:
+
+~~~text
+s ≤ 3.5        : p = (s − 1) / 2.5 / 3
+3.5 < s ≤ 6.0  : p = 1/3 + (s − 3.5) / 2.5 / 3
+s > 6.0        : p = 2/3 + (s − 6.0) / 4.0 / 3
+~~~
+
+AAPL: 3.5 < 4.1 ≤ 6.0, so p = 0.3333 + (4.1 − 3.5) / 2.5 / 3 = 0.3333 + 0.0800 = **0.4133**. App: model_percentile 0.4133 ✓
+
+**Step 2: guard against a wrong answer.** If |model − baseline| > 0.30, use the average of the two and lower confidence to 0.55. Otherwise keep the model.
+
+AAPL: |0.4133 − 0.3032| = 0.110 ≤ 0.30, so keep 0.4133 (calibration_applied = false) ✓
+
+**Step 3: score and label.** score = 1 + 9 × 0.4133 = **4.72**. Label: 0.30 < 0.4133 ≤ 0.70, so **MODERATE**. App: 4.72 MODERATE ✓
+
+### 28.3 Fundamental agent (FinBERT)
+
+FinBERT outputs a label and a confidence c. The score is placed inside that label's band:
+
+~~~text
+LOW       : score = max(1, 3.5 − 1.5 c)
+MODERATE  : score = 4.25 + 1.75 c
+HIGH      : score = min(10, 6.25 + 2.5 c)
+~~~
+
+AAPL: MODERATE with c = 0.4864, so 4.25 + 1.75 × 0.4864 = 4.25 + 0.851 = **5.10**. App: 5.1 MODERATE ✓
+
+### 28.4 Sentiment agent (FinBERT on headlines)
+
+Each relevant headline counts +1 if positive, 0 if neutral, −1 if negative.
+
+~~~text
+average sentiment  = (positive − negative) / headlines
+negative share     = negative / headlines
+score              = 5 − 3 × average sentiment + 2 × negative share
+label              = LOW if score ≤ 3.5, MODERATE if ≤ 6.0, else HIGH
+~~~
+
+AAPL: 40 headlines, 17 positive, 13 neutral, 10 negative.
+- average = (17 − 10) / 40 = 0.175
+- negative share = 10 / 40 = 0.25
+- score = 5 − 0.525 + 0.5 = **4.975 → 4.97**, so **MODERATE**
+
+App: 4.97 MODERATE ✓
+
+### 28.5 Macro agent (Phi-4-mini)
+
+The model forecasts the sector ETF's annualized volatility over the next 60 trading days and returns a score and label directly. If the label is missing, it is derived from the score with the 3.5 / 6.0 rule.
+
+AAPL: sector ETF XLK, forecast volatility 20.8%, score **7.4**, label **HIGH** (7.4 > 6.0) ✓
+
+### 28.6 Current critic: the weighted formula
+
+Agents without a score are dropped, and the remaining weights are renormalized so they sum to 1:
+
+~~~text
+final score = Σ (weight_i × score_i) / Σ weight_i       (sum over agents that produced a score)
+weights     : Fundamental 0.35, Market 0.25, Sentiment 0.15, Macro 0.25
+label       = LOW if ≤ 3.5, MODERATE if ≤ 6.0, else HIGH
+~~~
+
+AAPL:
+
+| Agent | Weight | Score | Weight × score |
+|---|---:|---:|---:|
+| Fundamental | 0.35 | 5.10 | 1.7850 |
+| Market | 0.25 | 4.72 | 1.1800 |
+| Sentiment | 0.15 | 4.97 | 0.7455 |
+| Macro | 0.25 | 7.40 | 1.8500 |
+| **Sum** | **1.00** | | **5.5605** |
+
+Final = 5.5605 / 1.00 = **5.56**, so **MODERATE**. App: final_risk_score 5.56 MODERATE ✓
+
+The agents' labels disagree (three MODERATE, one HIGH), so disagreement is flagged and the verdict is sent for human review (requires_human_review = true ✓).
+
+**If sentiment were missing:** (1.785 + 1.180 + 1.850) / (0.35 + 0.25 + 0.25) = 4.815 / 0.85 = **5.66**.
+
+### 28.7 Self-improving critic: applying a policy
+
+~~~text
+1. calibrated_i = C_i(score_i)        C_i = the agent's learned isotonic curve (lookup + linear interpolation)
+2. raw          = Σ w_i × calibrated_i / Σ w_i      (agents with a score)
+3. quantile     = rank of raw among the training predictions (stored as 101 quantile knots)
+4. score        = 1 + 9 × quantile ;  label = 30/40/30 on quantile
+~~~
+
+Step 3 is needed because an average squeezes predictions toward the middle. Ranking them restores the 30/40/30 spread that the labels assume.
+
+**AAPL with v1 (active).** The market input is the volatility percentile: 1 + 9 × 0.3032 = 3.729.
+
+| Agent | Score | Calibrated C_i(score) | Weight w_i | w_i × C_i |
+|---|---:|---:|---:|---:|
+| Fundamental | 5.10 | 0.4911 | 0.0060 | 0.00295 |
+| Market | 3.729 | 0.3473 | 0.9926 | 0.34473 |
+| Sentiment | 4.97 | 0.4842 | 0.0005 | 0.00024 |
+| Macro | 7.40 | 0.5762 | 0.0008 | 0.00046 |
+| **Sum** | | | **0.9999** | **0.34838** |
+
+- raw = 0.34838 / 0.9999 = **0.3484**
+- quantile = 0.3094
+- score = 1 + 9 × 0.3094 = **3.78**
+- label: 0.3094 > 0.30, so **MODERATE**
+
+**AAPL with v2 (candidate).** The market input is the Mistral card score, 4.72.
+
+| Agent | Score | Calibrated | Weight | w × C |
+|---|---:|---:|---:|---:|
+| Fundamental | 5.10 | 0.4911 | 0.0002 | 0.00010 |
+| Market | 4.72 | 0.4217 | 0.9932 | 0.41883 |
+| Sentiment | 4.97 | 0.4842 | 0.0052 | 0.00252 |
+| Macro | 7.40 | 0.5762 | 0.0014 | 0.00081 |
+| **Sum** | | | **1.0000** | **0.42226** |
+
+- raw = **0.4223**
+- quantile = 0.4684
+- score = 1 + 9 × 0.4684 = **5.22**, so **MODERATE**
+
+Review: the quantile falls in a bin whose training hit rate is 64%. That bin is not among the 4 least reliable, so no review is required.
+
+The calibrated value of an agent with no signal stays close to 0.5 for any score. Fundamental is 0.49 and sentiment 0.48 here, which is why their weights go to about 0.
+
+### 28.8 Self-improving critic: learning a policy
+
+**Truth for each company on each date**, ranked against the other companies on the same date:
+
+~~~text
+vol_pct   = percentile of realized annualized volatility over the next 60 trading days
+dd_pct    = percentile of maximum drawdown over the next 60 trading days
+target    = percentile of (vol_pct + dd_pct) / 2
+label     = 30/40/30 on target
+~~~
+
+**Calibration (isotonic regression).** For each agent, find the non-decreasing function C that minimizes Σ (target − C(score))² over training rows. Higher score can never mean lower risk.
+
+**Weights.** Minimize:
+
+~~~text
+mean over rows of ( Σ w_i C_i / Σ w_i − target )²  +  λ × Σ (w_i − w0_i)²
+subject to w_i ≥ 0 and Σ w_i = 1
+~~~
+
+- w0 = current weights (0.35, 0.25, 0.15, 0.25).
+- λ is picked from {0, 0.003, 0.03, 0.3} by 5-fold cross-validation, where all of a company's rows stay in the same fold. For v2, λ = 0 was chosen.
+- The solver is SLSQP (scipy).
+
+**Review flag.** Training predictions are cut into 20 equal quantile bins. Each bin's hit rate is (hits + 1) / (n + 2), Laplace-smoothed. The 4 bins with the lowest hit rate are flagged.
+
+### 28.9 Evaluation metrics
+
+~~~text
+accuracy        = correct labels / rows
+F1 (one label)  = 2·TP / (2·TP + FP + FN)
+macro F1        = average of F1 over LOW, MODERATE, HIGH
+Spearman ρ      = Pearson correlation of the ranks of score and target; computed within each date, then averaged
+rank MAE (pts)  = 100 × mean | rank-percentile of score − target |   (within each date)
+~~~
+
+**Bootstrap 95% interval of a difference** (learned − current). Resample companies with replacement 1,000 times (seed 42), keeping all of a company's dates together. Recompute both metrics on each sample. The interval runs from the 2.5th to the 97.5th percentile of the 1,000 differences.
+
+**Gate.** Pass if the lower end of the Spearman-gain interval is above 0 and macro F1 falls by at most 0.02.
+
+For v2 on validation: Spearman gain 0.131 with interval [0.064, 0.205], so it passes. Macro F1 rose by 0.261, so it passes.
+
+**Diebold–Mariano test with HLN correction** (used in section 27.9). For each test date *t* = 1…n, let d_t be the metric of variant A minus the metric of variant B, signed so that positive means A is better.
+
+~~~text
+d̄         = (1/n) Σ d_t
+γ_k       = (1/n) Σ_{t=k+1..n} (d_t − d̄)(d_{t−k} − d̄)              autocovariance at lag k
+σ²_NW     = γ_0 + 2 Σ_{k=1..L} (1 − k/(L+1)) γ_k                  Newey–West, L = 5 lags
+DM        = d̄ / sqrt(σ²_NW / n)
+DM_HLN    = DM × sqrt( (n + 1 − 2h + h(h−1)/n) / n ),  h = 1
+p-value   = 2 × (1 − F_t(|DM_HLN|; df = n − 1))                     Student t, two-sided
+~~~
+
+The number of lags is L = round(60 / 10) − 1 = 5: outcome windows are 60 trading days long, and test dates are about 10 trading days apart, so neighbouring dates share data. With only n = 6 dates, the lag sum is capped at n − 1 = 5.
+
+**Worked example** (all history vs current, Spearman ρ, Mistral ledger). The per-date gains from Table F are 0.160, 0.134, 0.142, 0.163, 0.161 and 0.128. Their mean is d̄ = 0.148. The gains vary very little between dates, so σ²_NW is small, DM_HLN is large, and p < 0.001.
 
