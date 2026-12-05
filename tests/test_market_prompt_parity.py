@@ -6,16 +6,11 @@ from pathlib import Path
 import pytest
 
 from agents.market import evaluate_lora
-from agents.market.prompt import SYSTEM_PROMPT, prompt_for
+from agents.market.prompt import SYSTEM_PROMPT, build_messages, prompt_for
 from agents.orchestrator import critic_agent
 
 ROOT = Path(__file__).resolve().parents[1]
 TEST_JSONL = ROOT / "data" / "eval" / "market_forward" / "test.jsonl"
-# Price files the dataset was built from. Silver is refreshed over time (e.g. to 2026-11-30, which
-# also re-adjusts past closes for dividends), so parity of the prompt CODE is checked on this copy.
-SNAPSHOT = ROOT / "data" / "eval" / "market_forward" / "silver_snapshot"
-
-
 def _rows():
     if not TEST_JSONL.exists():
         pytest.skip("forward dataset not built")
@@ -25,13 +20,24 @@ def _rows():
 def test_dataset_prompt_equals_shared_builder():
     for row in _rows():
         meta = row["meta"]
-        kwargs = {"silver_dir": SNAPSHOT} if SNAPSHOT.exists() else {}
-        rebuilt = prompt_for(meta["ticker"], as_of=meta["as_of_date"], **kwargs)
-        assert rebuilt["messages"] == row["messages"][:2]
+        # The Silver snapshot used to build this forward dataset is intentionally
+        # not committed. Rebuild the prompt from the dataset's point-in-time
+        # features/evidence so CI tests prompt-format parity without depending on
+        # a developer's refreshed local data directory.
+        user = json.loads(row["messages"][1]["content"])
+        rebuilt = build_messages(
+            meta["ticker"],
+            meta["as_of_date"],
+            user["features"],
+            user["evidence"],
+        )
+        assert rebuilt == row["messages"][:2]
 
 
 def test_live_app_sends_shared_prompt(monkeypatch):
-    ticker = _rows()[0]["meta"]["ticker"]
+    row = _rows()[0]
+    ticker = row["meta"]["ticker"]
+    user = json.loads(row["messages"][1]["content"])
     captured = {}
 
     def fake_lora(prompt):
@@ -40,9 +46,19 @@ def test_live_app_sends_shared_prompt(monkeypatch):
 
     monkeypatch.setattr(critic_agent, "MARKET_LORA_ENABLED", True)
     monkeypatch.setattr(critic_agent, "_run_market_lora", fake_lora)
+    monkeypatch.setattr(
+        critic_agent,
+        "prompt_for",
+        lambda *_args, **_kwargs: {
+            "messages": row["messages"][:2],
+            "features": user["features"],
+            "evidence": user["evidence"],
+            "as_of_date": row["meta"]["as_of_date"],
+        },
+    )
     result = critic_agent.run_market_sentiment_agent(ticker)
     assert result["claim_type"] == "LORA_MODEL_INFERENCE"
-    assert captured["messages"] == prompt_for(ticker)["messages"]
+    assert captured["messages"] == row["messages"][:2]
     assert captured["messages"][0]["content"] == SYSTEM_PROMPT
 
 
