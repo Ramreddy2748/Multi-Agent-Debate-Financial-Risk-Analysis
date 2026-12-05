@@ -1107,7 +1107,7 @@ def _claude_critic(agent_outputs: list[dict[str, Any]], query: str) -> Optional[
 
         body = {
             "model": model,
-            "max_tokens": int(os.getenv("CRITIC_MAX_TOKENS", "900")),
+            "max_tokens": int(os.getenv("CRITIC_MAX_TOKENS", "4000")),
             "system": (
                 "You are Claude acting as a financial critic/orchestrator. "
                 "Compare the specialist agent outputs, explicitly check contradictions, "
