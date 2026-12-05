@@ -1087,14 +1087,14 @@ Every agent returns a score from 1 (lowest risk) to 10 (highest risk).
 | Fundamental | FinBERT predicts LOW / MODERATE / HIGH with a confidence; the score is placed inside that label's band: LOW 2.0-3.5, MODERATE 4.25-6.0, HIGH 6.25-8.75 |
 | Sentiment | each relevant headline is +1 positive, 0 neutral, -1 negative; score = 5 - 3 x average sentiment + 2 x share of negative headlines |
 | Macro | Phi-4-mini forecasts the sector ETF's volatility over the next 60 trading days; that forecast is turned into the macro score |
-| Critic (current) | weighted average: Fundamental 0.35, Market 0.25, Sentiment 0.15, Macro 0.25, then the Claude debate may revise it |
+| Critic (current) | Bates–Granger weighted average (Fundamental 0.17, Market 0.48, Sentiment 0.19, Macro 0.16), ranked against training companies and labelled 30/40/30; the Claude critic may move it by at most 1.0 point (section 27.14). Until 2026-12-04: hand weights 0.35 / 0.25 / 0.15 / 0.25 with 3.5 / 6.0 cut-offs |
 | Self-improving critic | each agent's score is calibrated to a real-risk percentile, then combined with learned weights (27.4); score = 1 + 9 x percentile |
 
 ### 27.3 How are LOW, MODERATE and HIGH assigned?
 
 There are two rules in the system.
 
-**Rule A: percentile rule (Fama-French 30/40/30).** Used by the market agent and the self-improving critic. Companies are ranked against the training companies on the same date:
+**Rule A: percentile rule (Fama-French 30/40/30).** Used by the market agent, the current critic (since 2026-12-04) and the self-improving critic. Companies are ranked against the training companies on the same date:
 
 | Label | Percentile | Score |
 |---|---|---|
@@ -1104,7 +1104,7 @@ There are two rules in the system.
 
 This follows Fama & French (1993). Quantiles are used because forward volatility has no natural three clusters, so fixed volatility cut-offs would be arbitrary.
 
-**Rule B: fixed score cut-offs.** Used by the current critic, sentiment and macro:
+**Rule B: fixed score cut-offs.** Used by the sentiment and macro agents' fallback paths only (and, until 2026-12-04, by the current critic and every agent label; see 27.15):
 
 | Label | Score |
 |---|---|
@@ -1118,7 +1118,7 @@ The ground-truth label used for evaluation is always Rule A, applied to what rea
 
 ### 27.4 What does the self-improving critic do?
 
-The current critic combines the four agents with fixed weights that were chosen by hand. The self-improving critic learns the weights from evidence instead: it looks back at what each agent said in the past and what actually happened to each stock afterwards.
+The current critic combines the four agents with one fixed weight per agent: chosen by hand until 2026-12-04, now set by each agent's past accuracy (Bates–Granger, section 27.14). The self-improving critic learns the weights from evidence instead: it looks back at what each agent said in the past and what actually happened to each stock afterwards.
 
 **Step 1: the ledger** (agents/learning/ledger.py → data/learning/ledger.csv). Each row is one company on one past date, 2,512 rows in total. A row holds:
 - the four agents' scores as they would have been on that date, using point-in-time data only;
@@ -1218,11 +1218,12 @@ All numbers compare against real outcomes. Validation has 320 company-dates and 
 | Label accuracy, final test | 51% | 61% | 59% |
 | Macro F1, final test | 0.38 | 0.63 | 0.58 |
 | Gate | — | passed | passed |
-| Status | used for the main verdict | active | candidate, awaiting approval |
+| Status | used for the main verdict | retired (kept in history; `rollback` restores it) | **active**, approved 2026-12-04 |
 
 **Reading the table**
 - **Both learned policies clearly beat the fixed weights.** For v2 on validation, the Spearman gain is +0.13 with a 95% interval of [0.06, 0.20], and macro F1 rises by 0.26.
 - **v1 and v2 are statistically equal.** With 75 test companies, a few points of difference is within noise. v2's advantage is that it learned from the same Mistral score the app displays.
+- **Decision (2026-12-04): v2 was promoted to active.** The reasons: the walk-forward evidence in 27.9, and the fact that v2 reads the same Mistral score shown on the market agent card, so the app no longer needs a "learned on a different signal" note.
 - **The gain holds over time.** In a walk-forward test over 6 later dates, learning only from the past each time, self-improving beat the fixed weights on every date: +0.15 Spearman, Diebold–Mariano p < 0.001. See section 27.9.
 
 **Notes**
@@ -1419,6 +1420,369 @@ Full reports: data/reports/walk_forward_mistral.md and data/reports/walk_forward
 - Gama, J., Žliobaitė, I., Bifet, A., Pechenizkiy, M., & Bouchachia, A. (2014). A survey on concept drift adaptation. *ACM Computing Surveys*, 46(4), 44.
 - Hamilton, J. D. (1989). A new approach to the economic analysis of nonstationary time series and the business cycle. *Econometrica*, 57(2), 357–384.
 
+### 27.10 Why only the market agent counts, and why that is a valid result
+
+**Short answer.** The self-improving critic learned to put about 99% of its weight on the Market + Volatility agent. This is a **finding**, not a bug. Our outcome is the next 60 trading days of price volatility and drawdown, and past price behaviour is the strongest known predictor of future price risk. For this outcome, the other three agents added no information that the market agent did not already carry.
+
+**How to say it in one paragraph:**
+
+> We let the critic learn how much to trust each agent, using real 60-day outcomes. It put about 99% of the weight on the market agent. Our target is future volatility and drawdown, and volatility is persistent: past price behaviour predicts future price risk better than fundamentals, news or macro data. Forecast-combination theory says a forecast that adds no information beyond another should get zero weight, and that is what we observe. The result holds on companies the model never saw (Table C) and on 6 later test dates (Table D, Diebold–Mariano p < 0.001). The other agents remain useful for explanation and for flagging cases for human review, and they may matter for longer-term targets such as credit risk, which is future work.
+
+**What the literature says**
+
+| Idea | Source | What it means for this project |
+|---|---|---|
+| Volatility is persistent | Engle (1982); Bollerslev (1986) | Today's volatility predicts tomorrow's. A price-based agent is expected to win on a volatility-and-drawdown target. |
+| Combining forecasts | Bates & Granger (1969); Timmermann (2006) | Combination weights should follow each forecast's accuracy and its unique information. Weights near 0 for weak forecasts are a standard outcome. |
+| Forecast encompassing | Chong & Hendry (1986); Harvey, Leybourne & Newbold (1998) | If forecast A already contains all the useful information in forecast B, B gets zero weight in the combination. Here the market forecast encompasses the other three. |
+| Sentiment acts on short horizons | Tetlock (2007) | Media pessimism predicts returns over days and then reverses. It is not expected to predict 60-day volatility. |
+| Accounting data acts on long horizons | Altman (1968) | Financial ratios predict distress and default over a year or more. That is a different target from 60-day price risk. |
+
+**Our own evidence** (sections 27.5, 27.8 and 27.9): on the 75 test companies, each agent on its own
+
+| Agent | Spearman ρ with real 60-day risk |
+|---|---:|
+| Market (Mistral 7B) | 0.82 |
+| Macro | 0.44 |
+| Fundamental | 0.07 |
+| Sentiment | −0.14 |
+
+Only the market agent ranks risk well. Macro is the second best, but it scores whole sectors, so it adds little once the market agent is known.
+
+**What the other agents still do in the system**
+
+1. **Explanation.** They say *why* a company is risky (debt, news, sector conditions). The final verdict and the debate use them.
+2. **Human-review triggers.** Disagreement between agents, stale data and data-quality warnings send a case to a person.
+3. **Other targets.** Fundamentals are expected to matter for long-horizon credit or default risk. This is future work: build a ledger with that outcome and re-learn the weights.
+
+**Honest limits.** All test dates fall in Jan–Oct 2026, a single market period. A stressed market could change which agents matter (Hamilton 1989). The learning job can be re-run as new outcomes arrive (section 27.7), and a human must approve any new weights.
+
+**References for this section**
+
+- Engle, R. F. (1982). Autoregressive conditional heteroscedasticity with estimates of the variance of United Kingdom inflation. *Econometrica*, 50(4), 987–1007.
+- Bollerslev, T. (1986). Generalized autoregressive conditional heteroskedasticity. *Journal of Econometrics*, 31(3), 307–327.
+- Bates, J. M., & Granger, C. W. J. (1969). The combination of forecasts. *Operational Research Quarterly*, 20(4), 451–468.
+- Timmermann, A. (2006). Forecast combinations. In *Handbook of Economic Forecasting*, Vol. 1, 135–196. Elsevier.
+- Chong, Y. Y., & Hendry, D. F. (1986). Econometric evaluation of linear macro-economic models. *Review of Economic Studies*, 53(4), 671–690.
+- Harvey, D. I., Leybourne, S. J., & Newbold, P. (1998). Tests for forecast encompassing. *Journal of Business & Economic Statistics*, 16(2), 254–259.
+- Tetlock, P. C. (2007). Giving content to investor sentiment: the role of media in the stock market. *Journal of Finance*, 62(3), 1139–1168.
+- Altman, E. I. (1968). Financial ratios, discriminant analysis and the prediction of corporate bankruptcy. *Journal of Finance*, 23(4), 589–609.
+
+### 27.11 How to read the website
+
+**Page layout** (redesigned 2026-12-04 in the style of a trading app):
+
+| Where | What it shows |
+|---|---|
+| **Top bar** | Search box (company, ticker or sector), links to the page sections, and JSON / PDF downloads of the saved verdict. |
+| **Stock header** (left) | Company name, ticker and sector, the last closing price, and the price change over the selected range: green with ▲ if it rose, red with ▼ if it fell. |
+| **Price chart** | Daily closing prices. The line is green when the price rose over the range and red when it fell; the dotted line marks the starting price. Range buttons: 1M, 3M, 6M, 1Y, All. Hovering shows the price and the % change from the start of the range. |
+| **Risk summary** | One sentence verdict, plus "What raises the risk" and "What lowers the risk". |
+| **Key stats** | Risk score, yearly volatility (how much the price swings), biggest drop from a high, and confidence. |
+| **Ask about this stock** | Free-text question, for example "Can I invest in Apple?". |
+| **Risk verdict card** (right, stays on screen while scrolling) | Risk gauge from 1 (low) to 10 (high), confidence, whether a human should review, and the old rule → learned rule score. Buttons: **Why this score?** (the old rule vs learned rule panel below), **Track record** (this company's past predictions against what happened), **Run debate review**, and **Run full analysis** (shown only when the company has no saved analysis yet). |
+| **Companies** (right) | All companies with their risk score, filterable by High / Moderate / Low. The coloured bar shows the label. |
+| **Below the risk sections** | Final verdict, what each agent says, evidence freshness, a two-company comparison, then "Research & audit": models behind each agent, policy checks, contradictions, monitoring and portfolio reports. |
+
+System error messages, such as the Mistral endpoint being asleep, are shown in plain words: "The Mistral market model was offline for this run, so the market score used the price-volatility rule instead."
+
+**The "Why this score?" panel** (old rule vs learned rule) was rewritten in plain language on 2026-12-04. From top to bottom:
+
+| Part of the panel | What it shows |
+|---|---|
+| **Summary box** | The four agents scored the company. The old rule (current critic: one fixed weight per agent, set by its past accuracy, Bates–Granger) and the learned rule (self-improving critic: weights learned from real outcomes) combine the **same four scores** into one number each. One sentence explains why they differ: which agent the learned rule trusts, and why. |
+| **Risk bar** | A 0–100% bar split into LOW (bottom 30%), MODERATE (middle 40%) and HIGH (top 30%). The marker shows where the learned rule places the company among all companies. Example: AAPL at 47% sits inside MODERATE. |
+| **Two cards** | Old rule vs learned rule: score, label, and whether a human is asked to check, with the reasons. The old rule asks for review whenever agents disagree, which is almost always. The learned rule asks only for score ranges where it was often wrong in the past (about 20% of cases). |
+| **Agent table** | For each agent: its score (1–10); "in the past, riskier than X% of companies", which is what that score has historically meant; and how much it counts under each rule. |
+| **"Is the learned rule better?"** | One sentence with the test result on companies the rule never learned from, plus the walk-forward result. The detailed tables (Spearman ρ, rank error, macro F1, 95% ranges) are under **Show the detailed evidence**, with each metric explained. |
+
+**Company history ("Track record" button).** This shows today's run plus past dates, each with what actually happened over the next 60 trading days. "Today" has no outcome yet: it needs 60 more trading days of prices. Each past row says how that date was used:
+
+- **used for learning:** the rule learned from this row, so it is not a fair test;
+- **held-out date (not used for learning):** the company was a training company, but this date was not used to learn;
+- **validation (safety check):** used only for the approval gate;
+- **test company (never used):** the fairest check.
+
+**Which saved run the page shows.** The page shows the newest saved analysis, whether it is a debate run or a critic run. After the self-improving comparison runs a fresh analysis, the page reloads once, so the hero card, the agent scorecards and the panel all show the same run.
+
+### 27.12 Where the old rule's weights come from
+
+> **Update 2026-12-04:** the hand weights described here have been replaced by Bates–Granger weights and 30/40/30 labels. See section 27.14. This section is kept because the v1 and v2 results (27.6, 27.9) were measured against the hand weights.
+
+The current critic (the "old rule") combines the four agent scores with fixed weights, set in `agents/orchestrator/critic_agent.py` (`_weighted_critic`):
+
+| Agent | Weight |
+|---|---|
+| Fundamental | 0.35 |
+| Market + Volatility | 0.25 |
+| Macro-Economic | 0.25 |
+| Sentiment | 0.15 |
+
+**These numbers are a design choice, not taken from a paper or fitted to data.** They were set by judgment when the app was first built:
+- company finances got the largest share;
+- market and macro got equal shares;
+- headline sentiment got the smallest share, because it is the noisiest input.
+
+The project treats them as a **baseline** that the self-improving critic has to beat.
+
+**Why a hand-set baseline is reasonable.** Fixed-weight combinations are the standard starting point in the forecast-combination literature. They are hard to beat in practice:
+- Clemen (1989) reviews more than 200 studies and finds that simple fixed combinations often do as well as complex ones.
+- Smith & Wallis (2009) explain this "forecast combination puzzle": weights estimated from data carry estimation error, which can cancel their gain.
+
+So the fair question is whether weights learned from real outcomes beat the hand weights **on data they never saw**.
+
+**What the project did about it.** The self-improving critic estimates the weights from realized 60-day outcomes, which is the approach of Bates & Granger (1969) and Granger & Ramanathan (1984). On held-out test companies, and on every date of the walk-forward test (section 27.9), the learned weights beat the hand weights. The puzzle did not apply here, because one input, the market agent, is far more informative than the others (section 27.10).
+
+**How to say it to the professor.** "The current critic uses fixed weights chosen by judgment, as a simple baseline. Fixed-weight combinations are a standard baseline because they are often hard to beat (Clemen 1989; Smith & Wallis 2009). The self-improving critic replaces these hand weights with weights estimated from real outcomes (Bates & Granger 1969; Granger & Ramanathan 1984). Our walk-forward test shows the learned weights beat the hand weights on every test date."
+
+**References**
+- Bates, J. M. & Granger, C. W. J. (1969). The combination of forecasts. *Operational Research Quarterly*, 20(4), 451–468.
+- Clemen, R. T. (1989). Combining forecasts: A review and annotated bibliography. *International Journal of Forecasting*, 5(4), 559–583.
+- Granger, C. W. J. & Ramanathan, R. (1984). Improved methods of combining forecasts. *Journal of Forecasting*, 3(2), 197–204.
+- Smith, J. & Wallis, K. F. (2009). A simple explanation of the forecast combination puzzle. *Oxford Bulletin of Economics and Statistics*, 71(3), 331–355.
+
+### 27.13 Sentiment fix: read the headline before rating it
+
+**The problem.** FinBERT rated each headline as a whole, so every company named in a headline got the same label. Example:
+
+> "Jensen Huang Returns to NVIDIA. Why Apple, Broadcom, and Anthropic Could Be Under Pressure"
+
+The upbeat first sentence made this headline count as **POSITIVE** for Apple, although the part about Apple says it could be under pressure.
+
+**The fix** (`agents/sentiment/finbert.py`, `_focus_on_target`). Before rating, the agent reads the headline and its summary:
+1. Split the text into sentences.
+2. Keep only the sentences that mention this company, by its ticker or its name.
+3. If some sentences mention the company and others do not, FinBERT rates **only the sentences about the company**. Otherwise it rates the whole text, as before.
+
+The agent splits only at sentence breaks, not at colons or dashes. A colon usually joins one story ("Chip Stocks Rip Higher: Dan Ives Says…"), and FinBERT misreads a cut-off fragment: "Chip Stocks Rip Higher" alone came out NEGATIVE.
+
+**Results on real AAPL headlines (FinBERT, 2026-12-04):**
+
+| Headline | Before | After: what was rated → label |
+|---|---|---|
+| "Jensen Huang Returns to NVIDIA. Why Apple… Could Be Under Pressure" | POSITIVE (whole headline) | "Why Apple, Broadcom, and Anthropic Could Be Under Pressure" → **NEUTRAL** |
+| "NVDA, INTC, MU, AMD Chip Stocks Rip Higher…" | POSITIVE, driven by the chip rally | "Ives said Apple… could emerge as winners" → **POSITIVE**, now for the right reason |
+| "Tracking David Tepper's Appaloosa Portfolio – Q3 2026" | whole article | "…while Apple was exited" → **NEGATIVE** |
+
+**On the website.** When a headline was narrowed, the sentiment card adds *(rated only the part about this company: "…")*, so a reader can see what was rated.
+
+**Limit.** This is a sentence-level filter, not full entity-level sentiment analysis. A single sentence that names two companies with opposite news still gets one label. Sentiment also counts for almost nothing in the learned rule (test ρ = −0.14, section 27.10), so this fix makes the evidence more honest more than it moves the final score.
+
+### 27.14 New old rule: Bates–Granger weights and 30/40/30 labels (2026-12-04)
+
+**What changed.** The current critic (the "old rule" on the website) no longer uses hand-picked numbers.
+
+| | Before | Now | Source |
+|---|---|---|---|
+| Weights | Fundamental 0.35, Market 0.25, Sentiment 0.15, Macro 0.25, chosen by judgment | Fundamental **0.17**, Market **0.48**, Sentiment **0.19**, Macro **0.16**, fitted on training companies | Bates & Granger (1969); Stock & Watson (2004) |
+| Labels | score ≤ 3.5 LOW, ≤ 6.0 MODERATE, else HIGH, chosen by judgment | rank among training companies: bottom 30% LOW, middle 40% MODERATE, top 30% HIGH | Fama & French (1993), same as the ground truth and the market agent |
+| Score | the weighted average itself | 1 + 9 × percentile of the weighted average | same scale as the market agent and the self-improving critic |
+| Claude critic | could choose its own weights (JevEval, PR #15) | gets the weights in its prompt; code keeps it within ±1.0 of the rule and re-labels it | section 27.12 and PR #15 findings |
+
+**How the weights are found (Bates–Granger).** An agent that was more accurate in the past gets more weight. Accuracy is measured as the mean squared error between the agent's score (on the 0–1 percentile scale) and the realized 60-day risk percentile, on **training companies only**. The weight is 1 / error, scaled so the weights sum to 1. The market agent's error (0.036) is about a third of the others' (0.09–0.11), so it gets about half the weight. The full calculation is in 28.6.
+
+**Why 30/40/30 labels.**
+- They are the 30th / 70th percentile breakpoints of Fama & French (1993).
+- The ground truth that every model is graded on already uses them (27.3).
+- The old 3.5 / 6.0 cut-offs gave almost no LOW labels: 2% on test companies, against 30% in reality.
+
+**Results** (ledger_mistral.csv, the active policy's ledger; held-out rows on the learning dates):
+
+| Rule | Split | n | Spearman ρ | Macro-F1 | LOW / MOD / HIGH share |
+|---|---|---:|---:|---:|---|
+| Hand weights + 3.5 / 6.0 (before) | validation | 320 | 0.643 | 0.410 | 3% / 73% / 25% |
+| Hand weights + 30/40/30 | validation | 320 | 0.643 | 0.589 | 22% / 45% / 34% |
+| **Bates–Granger + 30/40/30 (now)** | validation | 320 | **0.750** | **0.649** | 21% / 46% / 33% |
+| Hand weights + 3.5 / 6.0 (before) | test | 300 | 0.622 | 0.441 | 2% / 77% / 20% |
+| Hand weights + 30/40/30 | test | 300 | 0.622 | 0.599 | 27% / 42% / 31% |
+| **Bates–Granger + 30/40/30 (now)** | test | 300 | **0.748** | 0.582 | 22% / 43% / 35% |
+| Truth | | | | | 30% / 40% / 30% |
+
+**What this shows.**
+1. **Labels:** switching to 30/40/30 alone raises macro-F1 from about 0.43 to about 0.59. Most of the old critic's label errors came from the cut-offs, not the weights.
+2. **Weights:** Bates–Granger raises Spearman ρ from about 0.63 to 0.75 on both splits. On F1 it is better on validation (0.649 vs 0.589) and slightly lower on test (0.582 vs 0.599). The F1 difference is within normal sampling noise for 300 rows, so we claim the ranking gain, not an F1 gain.
+3. **The self-improving critic** still ranks best, because it learns calibrations and near-full market weight (27.6, 27.9). Bates–Granger is the simple, fully explainable baseline: four numbers, one formula.
+
+**What this changes elsewhere.**
+- The website's "Old rule" card, the agent table ("Old rule: how much it counts") and the "Track record" history now use the new rule for every date.
+- The v1 / v2 results in 27.6 and 27.9 were measured against the **hand** rule, because that was the current critic when they were approved. The website labels those tables "Hand rule (at approval)".
+- The self-improving critic's learning still shrinks toward the hand weights (its ridge prior), so v1 and v2 stay exactly reproducible.
+- Sentiment, macro and fundamental labels moved to 30/40/30 as well (27.15).
+
+**How to say it to the professor.** "The current critic combines the four agents with Bates–Granger weights: each agent is weighted by the inverse of its past error on training companies (Bates & Granger 1969). The combined score is ranked against training companies and labelled with Fama–French 30/40/30 breakpoints (Fama & French 1993), the same rule as our ground truth. No number in the rule is hand-picked. This improved Spearman ρ from 0.62 to 0.75 on test companies, and macro-F1 from 0.44 to 0.58."
+
+**Reproduce**
+
+~~~bash
+python3 -m agents.learning.bates_granger fit       # writes agents/orchestrator/critic_weights.json
+python3 -m agents.learning.bates_granger compare   # the results table above
+~~~
+
+**References**
+- Bates, J. M. & Granger, C. W. J. (1969). The combination of forecasts. *Operational Research Quarterly*, 20(4), 451–468.
+- Fama, E. F. & French, K. R. (1993). Common risk factors in the returns on stocks and bonds. *Journal of Financial Economics*, 33(1), 3–56.
+- Stock, J. H. & Watson, M. W. (2004). Combination forecasts of output growth in a seven-country data set. *Journal of Forecasting*, 23(6), 405–430.
+- Clemen, R. T. (1989). Combining forecasts: A review and annotated bibliography. *International Journal of Forecasting*, 5(4), 559–583.
+- Genre, V., Kenny, G., Meyler, A. & Timmermann, A. (2013). Combining expert forecasts: Can anything beat the simple average? *International Journal of Forecasting*, 29(1), 108–121.
+
+### 27.15 Agent labels: 30/40/30 for Fundamental, Sentiment and Macro (2026-12-04)
+
+**What changed.** The market agent already labelled itself 30/40/30 (27.3, Rule A). The other three agents used their own rules:
+- Sentiment and Macro: the fixed 3.5 / 6.0 cut-offs (Rule B).
+- Fundamental: the class predicted by the FinBERT classifier.
+
+Now every agent's label is its score's **rank among the training companies' scores for that same agent**: bottom 30% LOW, middle 40% MODERATE, top 30% HIGH (Fama & French 1993).
+- **Scores are not changed**, so the critic's Bates–Granger weights (27.14) stay valid.
+- The agent's original label is kept as `model_label`, so nothing is hidden.
+- Code: `critic_rule.relabel_agent_output`, applied in one place right after the four agents run (`run_specialist_agents`), after a debate revision, and in single-agent chat answers. References come from `critic_weights.json` (`agent_reference`), built from training rows only.
+- **Fallback outputs** (rule estimates, no-news placeholders) keep their own label, because their scores are not on the model's scale.
+
+**Results** (macro-F1 of each agent's label against the real 30/40/30 outcome label; held-out rows):
+
+| Agent | Split | Old label: F1 | LOW / MOD / HIGH share | 30/40/30 label: F1 | LOW / MOD / HIGH share |
+|---|---|---:|---|---:|---|
+| Sentiment | validation | 0.286 | 7% / 79% / 14% | **0.331** | 35% / 34% / 31% |
+| Sentiment | test | 0.291 | 6% / 85% / 10% | **0.396** | 34% / 41% / 25% |
+| Macro | validation | 0.313 | 38% / 62% / 0% | **0.426** | 28% / 36% / 36% |
+| Macro | test | 0.286 | 37% / 63% / 0% | **0.375** | 28% / 36% / 37% |
+| Fundamental | validation | 0.244 | 0% / 72% / 28% | **0.368** | 33% / 37% / 30% |
+| Fundamental | test | 0.278 | 0% / 80% / 20% | **0.373** | 33% / 37% / 30% |
+
+The old rules piled labels into MODERATE. Macro **never** said HIGH and Fundamental **never** said LOW. Ranking spreads the labels like the truth (30 / 40 / 30) and raises F1 for every agent on both splits.
+
+**AAPL** (saved run):
+
+| Agent | Score | Old label | New label | Percentile among training rows |
+|---|---:|---|---|---:|
+| Fundamental | 5.10 | MODERATE | MODERATE | 0.55 |
+| Sentiment | 5.60 | MODERATE | **HIGH** | 0.78 |
+| Macro | 7.40 | HIGH | HIGH | 1.00 |
+
+**Limits.**
+- Labels are only as good as the scores; F1 near 0.4 is still weak. Ranking fixes the cut-offs, not the agent.
+- The sentiment reference was built before the headline fix (27.13). Rebuilding the ledger with the new sentiment scores will refresh it (`python3 -m agents.learning.bates_granger fit`).
+- Macro scores take only 16 distinct values (one forecast per sector and date), so its percentiles move in steps.
+
+### 27.16 Why the Fundamental agent is nearly random: diagnosis
+
+**Symptom.** Fundamental scores have Spearman ρ of about 0 with the real outcome (train 0.015, validation 0.045, test −0.030), its old labels never say LOW, and companies it calls HIGH were on average slightly *less* risky (mean outcome percentile 0.48 vs 0.51 for MODERATE).
+
+**Finding 1: the model reads different text in the app than in training (train/serve skew).** Same company (Mondelez), same code (`create_fundamental_text`):
+
+| Field | Training text | Live app text |
+|---|---|---|
+| Long-term debt | 15,875 million USD | **15,875,000,000** million USD |
+| Revenue | unknown | **6,913,000,000** million USD |
+| Equity | unknown | 27,275 million USD |
+| Period end, form | unknown, "SEC filing" | 2019-12-31, 10-K |
+
+- Training rows were rebuilt from the rule agent's feature names (`long_term_debt_usd_m`, `equity_usd_m`, no revenue), so the text builder found no revenue or equity and wrote "unknown".
+- The live app passes the raw EDGAR row: 223 of 416 latest filings store long-term debt in **dollars, not millions**, and 264 of 513 do the same for revenue.
+- So the model sees numbers a million times too large, and fields it never saw in training. BERT-style models are also known to read numbers poorly (Wallace et al. 2019), so even correct numbers in text are a weak input.
+
+**Finding 2: it was trained to copy a rule, not to predict risk.** The training labels came from the rule-based fundamental score (`build_finetune_data.py`), not from what happened to the stock:
+- 513 examples, one per company: 59 LOW, 265 MODERATE, 189 HIGH.
+- Even at copying the rule, its validation macro-F1 was 0.405 (`models/fundamental_agent_finbert/training_metrics.json`).
+
+**Finding 3: some financial data is stale.** For 94 of 513 companies (18%), the newest filing in Silver is from 2024 or earlier; some date from 2009–2019 (Mondelez: 2019). A 60-day risk forecast should not lean on a filing that is years old.
+
+**The financial data does carry signal.** Tested directly on the same company-dates, with units fixed (Spearman ρ with the real outcome):
+
+| Feature | Train | Validation | Test | Meaning |
+|---|---:|---:|---:|---|
+| Size (log total assets) | −0.28 | −0.14 | −0.38 | bigger companies are less volatile |
+| Cash / assets | +0.35 | +0.39 | +0.33 | cash-rich (often young, growth) firms are more volatile |
+| Net loss (yes / no) | +0.17 | +0.13 | +0.06 | loss-making firms are riskier |
+| Liabilities / assets | −0.16 | −0.06 | −0.24 | |
+| **Simple fitted model** of these 8 ratios (ridge on ranks, fitted on train) | 0.43 | **0.37** | **0.45** | |
+| Fundamental FinBERT (now) | 0.02 | 0.05 | −0.03 | |
+
+These are the same kinds of accounting variables that predict distress and volatility in the literature: size, profitability, leverage and cash (Campbell, Hilscher & Szilagyi 2008). The data is fine; the model's input and training target are the problem.
+
+**Options to fix it** (the team chose option 2 on 2026-12-05; see 27.17):
+1. **Replace FinBERT with a small fitted ratio model**: Campbell-style ratios, fitted on training companies against the real 60-day outcome, units fixed. It is explainable, and test ρ is about 0.45 in the check above.
+2. **Retrain FinBERT** with the units fixed, the same text at training and serving time, and real-outcome labels.
+3. **Minimum fix**: correct units and field names in `create_fundamental_text`, so the live text matches training. This removes the skew, but the model would still be copying the rule.
+
+In all cases, flag filings older than about 18 months as stale.
+
+**References**
+- Campbell, J. Y., Hilscher, J. & Szilagyi, J. (2008). In search of distress risk. *Journal of Finance*, 63(6), 2899–2939.
+- Wallace, E., Wang, Y., Li, S., Singh, S. & Gardner, M. (2019). Do NLP models know numbers? Probing numeracy in embeddings. *EMNLP 2019*, 5307–5315.
+- Fama, E. F. & French, K. R. (1993). Common risk factors in the returns on stocks and bonds. *Journal of Financial Economics*, 33(1), 3–56.
+
+### 27.17 Fundamental FinBERT retrained on real outcomes (2026-12-05)
+
+**What changed.** We fixed all three problems from 27.16 and retrained the same model, ProsusAI/finbert.
+
+| | Before | Now |
+|---|---|---|
+| Units | debt and revenue in raw dollars, read as "millions" | every money field converted to USD millions (`normalize_sec_row`) |
+| Text | different in training and in the app | one function, `create_fundamental_text_v2`, used for both |
+| What the text says | raw amounts | size, revenue, profit or loss, margins, return on assets, cash / debt / liabilities as % of assets, debt to equity, and **how old the filing is** |
+| Training label | label of the rule-based formula | **what actually happened**: the company's realized 60-day risk label (30/40/30), from the learning ledger |
+| Training rows | 513, one per company | 1,376 company-dates (347 train companies × 4 dates), each using only the filing public on that date |
+| Score | from the predicted class and its confidence | 1 + 9 × expected percentile = 1 + 9 × (0.15 P(LOW) + 0.50 P(MOD) + 0.85 P(HIGH)) |
+| Stale filings | not shown | evidence line when the filing is more than 1.5 years old |
+
+**How it was trained.**
+- Train companies were used for fitting, validation companies to pick the best epoch (by Spearman ρ, chosen before training), and test companies once at the end.
+- It ran for 4 epochs (lr 2e-5, batch 8, max 128 tokens) on a laptop GPU (Apple MPS), at no cost.
+- Validation ρ by epoch was 0.358, **0.365**, 0.319, 0.317. Epoch 2 was kept, and the validation loss (1.038) was also lowest there.
+
+**Results** (same company-dates for both models; test companies untouched until this table):
+
+| Metric | Old FinBERT, val | **New, val** | Old FinBERT, test | **New, test** |
+|---|---:|---:|---:|---:|
+| Spearman ρ with real outcome | 0.045 | **0.365** | −0.030 | **0.394** |
+| Macro-F1 (30/40/30 labels) | 0.368 | **0.488** | 0.358 | **0.488** |
+| Accuracy | 0.372 | **0.481** | 0.370 | **0.483** |
+| MSE on percentile scale (lower is better) | 0.095 | **0.069** | 0.091 | **0.065** |
+| Realized risk, called-HIGH minus called-LOW | +1.5 pts | **+33 pts** | −1.3 pts | **+30 pts** |
+| Log loss (guessing = 1.099) | n/a | 1.038 | n/a | **0.995** |
+
+The model now separates risky from safe companies. Those it calls HIGH ended up about 30 percentile points riskier than those it calls LOW; the old model showed no gap. Test ρ of 0.39 is close to the simple ratio model in 27.16 (0.45), so the fine-tuned FinBERT is now a reasonable model of the same signal.
+
+**Effect on the critic** (Bates–Granger refitted on the re-scored ledger, `ledger_mistral_fundv2.csv`):
+
+| | Before | Now |
+|---|---|---|
+| Fundamental error (MSE) on training companies | 0.100 | **0.059** |
+| Weights F / M / S / Macro | 0.17 / 0.48 / 0.19 / 0.16 | **0.26 / 0.43 / 0.17 / 0.14** |
+| Old rule, test Spearman ρ | 0.748 | **0.769** |
+| Old rule, test macro-F1 | 0.582 | **0.649** |
+| Old rule, validation macro-F1 | 0.649 | **0.659** |
+
+Section 28.6 shows the calculation with the 2026-12-04 weights. The method is the same; only the four numbers changed.
+
+**Self-improving critic.**
+- **v2 stays active.** It gives Fundamental almost no weight (0.0002), so its verdicts do not change.
+- On the re-scored ledger it is still slightly ahead of the improved old rule: validation ρ 0.777 vs 0.767, test ρ 0.829 vs 0.799.
+- **The v3 candidate failed the gate.** Its validation ρ gain over the improved old rule is +0.002, 95% CI [−0.028, 0.032], which includes zero, so it cannot be promoted.
+- This is a fair outcome. With a better Fundamental agent, the simple rule has caught up with a learned one.
+
+**Where things live.**
+- Model: `models/fundamental_finbert_outcome/`. The old model is kept in `models/fundamental_agent_finbert/`. To switch back, edit one line in `.env`: `FUNDAMENTAL_FINBERT_MODEL_DIR`.
+- `fundamental_meta.json` in the model folder records the text format, label source and validation ρ per epoch. Inference reads it to pick the matching text builder.
+- The website's comparison panels read `ledger_mistral_fundv2.csv`, which is identical to `ledger_mistral.csv` except that the Fundamental columns are re-scored.
+
+**Limits.**
+- ρ ≈ 0.39 is moderate. Fundamentals change slowly, so they explain only part of 60-day risk; market data explains more (ρ ≈ 0.8).
+- 18% of filings are still stale. The model now sees their age and the app warns about it, but the data itself needs a fresh EDGAR pull.
+- One training seed. A repeat with other seeds would show how much ρ varies from run to run.
+
+**Reproduce**
+
+~~~bash
+python3 -m agents.fundamental.outcome_training build          # 1,988 point-in-time examples
+python3 -m agents.fundamental.outcome_training train --batch-size 8
+python3 -m agents.fundamental.outcome_training evaluate       # the results table above
+python3 -m agents.fundamental.outcome_training score-ledger   # ledger_mistral_fundv2.csv
+python3 -m agents.learning.bates_granger fit                  # refit weights on it
+~~~
+
+**How to say it to the professor.** "The first Fundamental model read numbers in the wrong units in production and was trained to imitate a rule. We fixed the units, used one text format for training and serving, and retrained FinBERT on what actually happened to each company's risk over the next 60 days. Its rank correlation with real outcomes on unseen test companies went from −0.03 to 0.39, and the combined critic's test F1 rose from 0.58 to 0.65."
+
 ---
 
 ## 28. The Math, with Worked Proofs
@@ -1488,37 +1852,71 @@ AAPL: 40 headlines, 17 positive, 13 neutral, 10 negative.
 
 App: 4.97 MODERATE ✓
 
+**After the headline fix (section 27.13, run 2026-12-04).** Each headline is first narrowed to the sentences about AAPL. Result: 40 headlines, 12 positive, 16 neutral, 12 negative.
+- average = (12 − 12) / 40 = 0
+- negative share = 12 / 40 = 0.30
+- score = 5 − 0 + 0.6 = **5.60**, so **MODERATE**
+
+App: 5.6 ✓
+
 ### 28.5 Macro agent (Phi-4-mini)
 
 The model forecasts the sector ETF's annualized volatility over the next 60 trading days and returns a score and label directly. If the label is missing, it is derived from the score with the 3.5 / 6.0 rule.
 
 AAPL: sector ETF XLK, forecast volatility 20.8%, score **7.4**, label **HIGH** (7.4 > 6.0) ✓
 
-### 28.6 Current critic: the weighted formula
+### 28.6 Current critic: Bates–Granger weights and 30/40/30 labels
 
-Agents without a score are dropped, and the remaining weights are renormalized so they sum to 1:
+Since 2026-12-04 (section 27.14). Code: `agents/orchestrator/critic_rule.py`; fitted numbers: `agents/orchestrator/critic_weights.json`.
+
+**Step 1: weights (fitted once, on training companies only).** Each agent's score is put on the percentile scale, and its error is compared with what really happened:
 
 ~~~text
-final score = Σ (weight_i × score_i) / Σ weight_i       (sum over agents that produced a score)
-weights     : Fundamental 0.35, Market 0.25, Sentiment 0.15, Macro 0.25
-label       = LOW if ≤ 3.5, MODERATE if ≤ 6.0, else HIGH
+error_i  = (score_i − 1) / 9 − realized percentile        (training rows only)
+MSE_i    = mean(error_i²)
+weight_i = (1 / MSE_i) / Σ_j (1 / MSE_j)                   (Bates & Granger 1969)
 ~~~
 
-AAPL:
+| Agent | Training rows | MSE | 1 / MSE | Weight |
+|---|---:|---:|---:|---:|
+| Fundamental | 1,388 | 0.10017 | 9.98 | **0.1733** |
+| Market | 1,375 | 0.03621 | 27.62 | **0.4794** |
+| Sentiment | 1,388 | 0.09368 | 10.67 | **0.1853** |
+| Macro | 1,388 | 0.10721 | 9.33 | **0.1620** |
+| **Sum** | | | 57.60 | **1.0000** |
+
+**Step 2: weighted average.** Agents without a score are dropped and the remaining weights renormalized:
+
+~~~text
+weighted average = Σ (weight_i × score_i) / Σ weight_i     (sum over agents that produced a score)
+~~~
+
+**Step 3: score and label.** The weighted average is ranked against the weighted averages of the 1,388 training rows (mid-rank percentile, as in 28.1):
+
+~~~text
+score = 1 + 9 × percentile
+label = LOW if percentile ≤ 0.30, MODERATE if ≤ 0.70, else HIGH   (score cut-offs 3.7 / 7.3)
+~~~
+
+In weighted-average units the 30th and 70th percentiles of the training rows are 4.54 and 6.17.
+
+**AAPL** (agent scores from the saved run; sentiment 5.60 after the headline fix, 27.13):
 
 | Agent | Weight | Score | Weight × score |
 |---|---:|---:|---:|
-| Fundamental | 0.35 | 5.10 | 1.7850 |
-| Market | 0.25 | 4.72 | 1.1800 |
-| Sentiment | 0.15 | 4.97 | 0.7455 |
-| Macro | 0.25 | 7.40 | 1.8500 |
-| **Sum** | **1.00** | | **5.5605** |
+| Fundamental | 0.1733 | 5.10 | 0.8838 |
+| Market | 0.4794 | 4.72 | 2.2628 |
+| Sentiment | 0.1853 | 5.60 | 1.0377 |
+| Macro | 0.1620 | 7.40 | 1.1988 |
+| **Sum** | **1.0000** | | **5.3831** |
 
-Final = 5.5605 / 1.00 = **5.56**, so **MODERATE**. App: final_risk_score 5.56 MODERATE ✓
+Weighted average 5.383 lies between 4.54 and 6.17. Its percentile among training rows is 0.5029, so score = 1 + 9 × 0.5029 = **5.53**, label **MODERATE**. App: weighted_average 5.383, risk_percentile 0.5029, final_risk_score 5.53 MODERATE ✓
 
-The agents' labels disagree (three MODERATE, one HIGH), so disagreement is flagged and the verdict is sent for human review (requires_human_review = true ✓).
+**If sentiment were missing:** (0.8838 + 2.2628 + 1.1988) / (0.1733 + 0.4794 + 0.1620) = 4.3454 / 0.8147 = 5.334, which is then ranked the same way.
 
-**If sentiment were missing:** (1.785 + 1.180 + 1.850) / (0.35 + 0.25 + 0.25) = 4.815 / 0.85 = **5.66**.
+**Claude critic.** When the Claude critic is on, it receives these weights, the formula and the rule's score. Code keeps its answer within ±1.0 point of the rule's score and re-labels it with 3.7 / 7.3 (`_anchor_llm_score`).
+
+**Before 2026-12-04** the formula was Σ(weight × score) with hand weights 0.35 / 0.25 / 0.15 / 0.25 and labels at 3.5 / 6.0. For AAPL (sentiment 4.97 then): 1.785 + 1.180 + 0.7455 + 1.850 = 5.56 MODERATE.
 
 ### 28.7 Self-improving critic: applying a policy
 
@@ -1531,7 +1929,7 @@ The agents' labels disagree (three MODERATE, one HIGH), so disagreement is flagg
 
 Step 3 is needed because an average squeezes predictions toward the middle. Ranking them restores the 30/40/30 spread that the labels assume.
 
-**AAPL with v1 (active).** The market input is the volatility percentile: 1 + 9 × 0.3032 = 3.729.
+**AAPL with v1 (active until 2026-12-04, now retired).** The market input is the volatility percentile: 1 + 9 × 0.3032 = 3.729.
 
 | Agent | Score | Calibrated C_i(score) | Weight w_i | w_i × C_i |
 |---|---:|---:|---:|---:|
@@ -1546,7 +1944,7 @@ Step 3 is needed because an average squeezes predictions toward the middle. Rank
 - score = 1 + 9 × 0.3094 = **3.78**
 - label: 0.3094 > 0.30, so **MODERATE**
 
-**AAPL with v2 (candidate).** The market input is the Mistral card score, 4.72.
+**AAPL with v2 (active since 2026-12-04).** The market input is the Mistral card score, 4.72.
 
 | Agent | Score | Calibrated | Weight | w × C |
 |---|---:|---:|---:|---:|
