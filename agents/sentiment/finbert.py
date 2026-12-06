@@ -244,8 +244,20 @@ def _relevant_rows_for(ticker: str) -> list[dict[str, str]]:
         if _is_relevant_news(candidate, ticker):
             rows.append(row)
     rows.sort(key=lambda row: _published_key(row.get("published_at")), reverse=True)
-    index["by_ticker"][ticker] = rows
-    return rows
+    # One article is stored once per company it was collected for (the same Sequoia
+    # 13F story sits under ACN, ALGN, ELV, ...). Name matching finds every copy, so
+    # without this one article would be scored and counted several times.
+    seen: set[str] = set()
+    unique = []
+    for row in rows:
+        keys = {f"url:{row.get('url', '').strip()}" if row.get("url", "").strip() else "",
+                f"title:{' '.join(str(row.get('title', '')).lower().split())}"} - {"", "title:"}
+        if keys & seen:
+            continue
+        seen |= keys
+        unique.append(row)
+    index["by_ticker"][ticker] = unique
+    return unique
 
 
 def _whole_token_positions(blob: str, token: str):
@@ -328,8 +340,10 @@ def _load_sentiment_finbert_runtime() -> dict[str, Any] | None:
 
 # Sentence breaks only. Colons and dashes usually join one story ("Chip Stocks Rip Higher:
 # Analyst Says ..."), and a cut-off fragment misleads FinBERT. The 3-character lookbehind
-# keeps abbreviations such as "U.S." together.
-_CLAUSE_SPLIT = re.compile(r"(?<=[A-Za-z0-9)]{3}[.!?])\s+")
+# keeps abbreviations such as "U.S." together. Semicolons do separate independent
+# statements ("the fund's portfolio fell to $6.14B; Alphabet stayed largest at 12%"),
+# so they split too and only the part about the company is scored.
+_CLAUSE_SPLIT = re.compile(r"(?<=[A-Za-z0-9)]{3}[.!?])\s+|;\s+")
 
 
 def _mentions_target(text: str, ticker: str, company: str) -> bool:

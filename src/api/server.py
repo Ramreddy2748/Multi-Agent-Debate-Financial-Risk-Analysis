@@ -433,7 +433,7 @@ def _model_registry() -> list[dict[str, Any]]:
                 or os.getenv("OPENAI_API_KEY")
                 or os.getenv("DEEPSEEK_API_KEY")
             ) else "weighted_rules_active",
-            "claim_type": "llm_based_critic_with_local_fallback",
+            "claim_type": "Critic Agent",
             "data": "Specialist agent outputs, confidence, disagreement flags, and evidence trail",
             "train_examples": 0,
             "model_dir": "",
