@@ -76,8 +76,14 @@ const AGENT_STYLES = {
   "Sentiment Agent": { tag: "SA", color: "#db2777" },
   "Macro-Economic Agent": { tag: "MC", color: "#0ea5a0" },
   "Critic / Orchestrator Agent": { tag: "CR", color: "#111827" },
+  "Critic Agent": { tag: "CR", color: "#111827" },
   "LLM-Based Critic Agent": { tag: "CR", color: "#111827" },
 };
+
+// Verdicts saved before the rename still carry the old internal name.
+function criticName(type) {
+  return type === "llm_based_critic_with_local_fallback" ? "Critic Agent" : type;
+}
 
 function agentStyle(name) {
   return AGENT_STYLES[name] || { tag: String(name || "A").slice(0, 2).toUpperCase(), color: "#6b7686" };
@@ -740,7 +746,7 @@ function criticCardFromFinal(finalOutput, activeType, executionMode = "baseline"
 
   return {
     agent: "Critic / Orchestrator Agent",
-    claim_type: finalOutput.critic_type || (activeType === "debate" ? "DEBATE_SYNTHESIS" : "CRITIC_SYNTHESIS"),
+    claim_type: criticName(finalOutput.critic_type) || (activeType === "debate" ? "DEBATE_SYNTHESIS" : "CRITIC_SYNTHESIS"),
     risk_score: finalOutput.final_risk_score,
     risk_label: finalOutput.final_risk_label,
     confidence: finalOutput.confidence,
@@ -1312,7 +1318,7 @@ async function runChatQuestion(row, question = "") {
     $("riskLabel").className = riskClass(final.final_risk_label ?? currentRow.risk_label);
     $("confidence").textContent = final.confidence === null || final.confidence === undefined ? "-" : fmt(final.confidence, 2);
     $("reviewFlag").textContent = final.requires_human_review ? "Human review required" : "Focused chat";
-    $("criticType").textContent = payload.intent?.label || final.critic_type || "Focused chat";
+    $("criticType").textContent = payload.intent?.label || criticName(final.critic_type) || "Focused chat";
     $("disagreementBadge").textContent = payload.intent?.id === "investment" ? "Full" : "Focused";
     $("disagreementBadge").className = `status-pill ${riskClass(final.final_risk_label)}`;
     $("finalDecision").textContent = final.final_decision || answer.body;
@@ -1373,7 +1379,7 @@ async function selectTicker(ticker, question = "") {
   $("confidence").textContent = final.confidence === null || final.confidence === undefined ? "-" : fmt(final.confidence, 2);
   $("reviewFlag").textContent = verdictPayload.fallback ? "Gold fallback" : final.requires_human_review ? "Human review required" : "Auto verdict";
   $("asOfDate").textContent = `Last close · ${latestPriceDate || row.as_of_date || "-"}`;
-  $("criticType").textContent = final.critic_type || (verdictPayload.active_verdict_type === "debate" ? "Debate review output" : "critic");
+  $("criticType").textContent = criticName(final.critic_type) || (verdictPayload.active_verdict_type === "debate" ? "Debate review output" : "critic");
   $("disagreementBadge").textContent = verdictPayload.fallback ? "Fallback" : final.disagreement_detected ? "Disagreement" : "Aligned";
   $("disagreementBadge").className = `status-pill ${verdictPayload.fallback || final.disagreement_detected ? "risk-moderate" : "risk-low"}`;
   $("finalDecision").textContent = final.final_decision || rec.body;
@@ -1656,6 +1662,14 @@ function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
 }
 
+// What actually happened, on the critic's own 1-10 scale: score = 1 + 9 x realized
+// percentile (agents/orchestrator/critic_rule.py), so it reads directly against both critics.
+function siRealizedCell(label, realizedPct) {
+  const q = number(realizedPct);
+  if (q === null) return siLabelPill(label);
+  return `${fmt(1 + 9 * q, 2)} ${siLabelPill(label)} <small>riskier than ${pct(q * 100, 0)} of companies</small>`;
+}
+
 function siLabelPill(label) {
   return `<span class="label-pill ${riskClass(label)}">${escapeHtml(label || "-")}</span>`;
 }
@@ -1853,7 +1867,7 @@ function renderSelfImprovingOverview(data, split, onlyChanged = true) {
       <td>${escapeHtml(c.ticker)}${split === "val" ? ` <small>${escapeHtml(c.as_of)}</small>` : ""}</td>
       <td>${fmt(c.current_score, 2)} ${siLabelPill(c.current_label)} ${verdict(curOk)}</td>
       <td>${fmt(c.learned_score, 2)} ${siLabelPill(c.learned_label)} ${verdict(newOk)}${c.learned_review ? ` <span class="status-pill">review</span>` : ""}</td>
-      <td>${siLabelPill(c.realized_label)} <small>${pct(c.realized_pct * 100, 0)} pct</small></td>
+      <td>${siRealizedCell(c.realized_label, c.realized_pct)}</td>
     </tr>`;
   }).join("");
   const scopeLabel = split === "test"
@@ -1882,7 +1896,7 @@ function renderSelfImprovingOverview(data, split, onlyChanged = true) {
       <thead><tr><th>Company</th><th>Current critic</th><th>Self-improving critic</th><th>What actually happened</th></tr></thead>
       <tbody>${rows || `<tr><td colspan="4">No companies.</td></tr>`}</tbody>
     </table></div>
-    <p class="si-evidence">"better"/"worse" shown only when the 95% bootstrap CI of the difference excludes 0 (none for accuracy). ✓ = label matched the realized 60-day volatility + drawdown percentile (30/40/30). Current critic: Bates–Granger weights, labels 30/40/30, applied the same way to every date. Self-improving: learned weights ${escapeHtml(Object.entries(policy.weights || {}).map(([k, v]) => `${k} ${Math.round(v * 100)}%`).join(", "))}.</p>`;
+    <p class="si-evidence">"better"/"worse" shown only when the 95% bootstrap CI of the difference excludes 0 (none for accuracy). ✓ = label matched the realized 60-day volatility + drawdown percentile (30/40/30). What actually happened is shown on the same 1–10 scale: score = 1 + 9 × percentile. Current critic: Bates–Granger weights, labels 30/40/30, applied the same way to every date. Self-improving: learned weights ${escapeHtml(Object.entries(policy.weights || {}).map(([k, v]) => `${k} ${Math.round(v * 100)}%`).join(", "))}.</p>`;
 
   panel.querySelectorAll(".si-toggle button").forEach((b) => b.addEventListener("click", () => runSelfImprovingOverview(b.dataset.split, $("siOnlyChanged").checked)));
   $("siOnlyChanged").addEventListener("change", (e) => renderSelfImprovingOverview(data, split, e.target.checked));
@@ -1938,7 +1952,7 @@ function renderCompanyComparison(row, live, hist) {
       <td>${escapeHtml(h.as_of)} <small>${escapeHtml(rowRole(h))}</small></td>
       <td>${fmt(h.current_score, 2)} ${siLabelPill(h.current_label)} ${mark(h.current_right)}</td>
       <td>${fmt(h.learned_score, 2)} ${siLabelPill(h.learned_label)} ${mark(h.learned_right)}</td>
-      <td>${siLabelPill(h.realized_label)} <small>${pct(h.realized_pct * 100, 0)} pct</small></td>
+      <td>${siRealizedCell(h.realized_label, h.realized_pct)}</td>
     </tr>`).join("");
   const inSample = past.some((h) => h.split === "train" && (h.purpose || "learn") === "learn");
 
@@ -1951,7 +1965,7 @@ function renderCompanyComparison(row, live, hist) {
       <thead><tr><th>Date</th><th>Current critic</th><th>Self-improving critic</th><th>What actually happened</th></tr></thead>
       <tbody>${todayRow}${pastRows || `<tr><td colspan="4">${escapeHtml(row.ticker)} has no past dates in the learning ledger.</td></tr>`}</tbody>
     </table></div>
-    <p class="si-evidence">✓ = label matched the realized 60-day volatility + drawdown percentile (30/40/30).${inSample
+    <p class="si-evidence">✓ = label matched the realized 60-day volatility + drawdown percentile (30/40/30). What actually happened is shown on the same 1–10 scale: score = 1 + 9 × percentile.${inSample
       ? ` ${escapeHtml(row.ticker)} is one of the companies the learned rule learned from, so rows marked "used for learning" are not a fair test. For a fair check, pick a test company or use "Show all held-out companies".`
       : ""} <button type="button" id="siShowAll" class="link-button">Show all held-out companies</button></p>`;
   $("siShowAll").addEventListener("click", () => runSelfImprovingOverview("test"));

@@ -7,7 +7,7 @@ from pathlib import Path
 from agents.evaluation import jeveval_grounding as jg
 
 
-def _report(market_claim="LORA_MODEL_INFERENCE", critic_type="llm_based_critic_with_local_fallback", calibrated=False):
+def _report(market_claim="LORA_MODEL_INFERENCE", critic_type="Critic Agent", calibrated=False):
     return {
         "ticker": "aapl",
         "agent_outputs": [

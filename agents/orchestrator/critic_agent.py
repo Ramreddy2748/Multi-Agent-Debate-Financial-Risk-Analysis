@@ -11,9 +11,9 @@ reasoning step. If no critic API key is configured, it uses a transparent
 weighted rule-based decision so the pipeline still runs locally.
 
 Example:
-    python agents/critic_agent.py A
-    python agents/critic_agent.py A --company "Agilent Technologies" --sector Healthcare
-    python agents/critic_agent.py A --use-llm
+    python -m agents.orchestrator.critic_agent A
+    python -m agents.orchestrator.critic_agent A --company "Agilent Technologies" --sector Healthcare
+    python -m agents.orchestrator.critic_agent A --use-llm
 """
 
 from __future__ import annotations
@@ -971,8 +971,8 @@ def _weighted_critic(agent_outputs: list[dict[str, Any]], query: str = "") -> di
         if _safe_float(output.get("risk_score") or output.get("macro_risk_score")) is None
     ]
     return {
-        "agent": "LLM-Based Critic Agent",
-        "critic_type": "llm_based_critic_with_local_fallback",
+        "agent": "Critic Agent",
+        "critic_type": "Critic Agent",
         "query": query,
         "final_risk_score": final_score,
         "final_risk_label": final_label,
@@ -1116,7 +1116,7 @@ def _critic_prompt(agent_outputs: list[dict[str, Any]], query: str) -> dict[str,
             ),
         },
         "required_output": {
-            "agent": "LLM-Based Critic Agent",
+            "agent": "Critic Agent",
             "final_risk_score": "number 1-10",
             "final_risk_label": "LOW/MODERATE/HIGH",
             "confidence": "0-1",
@@ -1272,7 +1272,7 @@ def _openai_compatible_critic(agent_outputs: list[dict[str, Any]], query: str) -
             return result
     except Exception as exc:
         return {
-            "agent": "LLM-Based Critic Agent",
+            "agent": "Critic Agent",
             "critic_type": "llm_failed_fallback_needed",
             "error": str(exc),
         }
