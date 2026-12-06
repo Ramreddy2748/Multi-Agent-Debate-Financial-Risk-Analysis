@@ -84,6 +84,30 @@
           </div>
         </section>
 
+        <!-- Plain-language explanation of the score, for readers with no finance background -->
+        <section class="trade-section why-section" id="whySection" hidden>
+          <h3 class="section-title">Why this score?</h3>
+          <p id="whyLead" class="why-lead"></p>
+          <div id="whyScale" class="why-scale" aria-label="Where the score sits on the 1 to 10 scale"></div>
+          <h4 class="why-subtitle">What moved the score</h4>
+          <p class="why-hint">The middle of the scale is 5.5. Each part of the analysis pushes the score up (more risk) or down (less risk). Longer bars matter more.</p>
+          <div id="whyFactors" class="why-factors"></div>
+          <div id="whyMath" class="why-math"></div>
+          <p id="whyTrust" class="why-trust"></p>
+          <details class="why-glossary">
+            <summary>What do these words mean?</summary>
+            <dl>
+              <dt>Risk score (1–10)</dt><dd>1 means very low risk and 10 means very high risk, compared with the other companies we track.</dd>
+              <dt>Volatility</dt><dd>How much the stock price jumps up and down in a year. 40% means the price typically moves about 40% over a year.</dd>
+              <dt>Beta</dt><dd>How strongly the stock follows the whole market. 1.0 moves with the market, 1.5 moves 50% more, 0.5 moves half as much.</dd>
+              <dt>Biggest drop (drawdown)</dt><dd>The largest fall from a high point to a later low point.</dd>
+              <dt>Sentiment</dt><dd>Whether recent news about the company sounds good, neutral or bad, read by a language model (FinBERT).</dd>
+              <dt>Percentile</dt><dd>“Riskier than 65% of companies” means 65 out of every 100 companies we track have a lower risk.</dd>
+              <dt>Confidence</dt><dd>How much the four parts of the analysis agree and how sure the models are, from 0 to 1.</dd>
+            </dl>
+          </details>
+        </section>
+
         <section class="trade-section">
           <h3 class="section-title">Key stats</h3>
           <div class="metrics-grid" aria-label="Risk metrics">
