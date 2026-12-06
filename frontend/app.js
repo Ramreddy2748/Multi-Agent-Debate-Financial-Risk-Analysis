@@ -582,6 +582,214 @@ function renderDecisionHero(row, finalOutput, verdictPayload, answer) {
   drawRiskGauge(score, label);
 }
 
+// ---------- "Why this score?" — plain-language explanation for non-experts ----------
+
+const WHY_MIDPOINT = 5.5;  // middle of the 1-10 scale
+const WHY_PARTS = {
+  "Fundamental Agent": { name: "Company finances", what: "profits, cash and debt from the latest annual report", gold: "fundamental_risk" },
+  "Market + Volatility Agent": { name: "Price swings", what: "how much the stock price moves", gold: "volatility_risk" },
+  "Sentiment Agent": { name: "News", what: "the tone of recent news headlines", gold: "sentiment_risk" },
+  "Macro-Economic Agent": { name: "Economy", what: "the economic outlook for the company's sector", gold: "macro_risk" },
+};
+// The Gold baseline table combines its four parts with fixed weights (data_preprocessing/eda.py).
+const GOLD_WEIGHTS = { "Fundamental Agent": 0.30, "Market + Volatility Agent": 0.30, "Sentiment Agent": 0.20, "Macro-Economic Agent": 0.20 };
+
+function whyAgentList(outputs) {
+  if (Array.isArray(outputs)) return outputs;
+  return outputs && typeof outputs === "object" ? Object.values(outputs) : [];
+}
+
+function whyLower(text) {
+  const t = String(text || "").trim().replace(/\.$/, "");
+  return t ? t.charAt(0).toLowerCase() + t.slice(1) : "";
+}
+
+function whyReason(agentName, a, row) {
+  const m = (a && a.metrics) || {};
+  const label = a?.risk_label;
+  if (agentName === "Market + Volatility Agent") {
+    const vol = number(m.annualized_volatility_pct, number(row.ann_volatility_pct_num, null));
+    const beta = number(m.beta, number(row.beta, null));
+    const dd = number(m.max_drawdown_pct, number(row.max_drawdown_pct_num, null));
+    const parts = [];
+    if (vol !== null) {
+      const rank = String(a?.overall_assessment || "").match(/at the (\d+)% percentile/);
+      parts.push(`The price swings about ${fmt(vol, 0)}% a year${rank ? `, more than ${rank[1]}% of companies` : ""}`);
+    }
+    if (beta !== null) {
+      if (beta >= 1.2) parts.push(`it moves ${fmt(beta, 1)}× as much as the overall market`);
+      else if (beta <= 0.8) parts.push(`it moves less than the overall market (${fmt(beta, 1)}×)`);
+      else parts.push("it moves about as much as the overall market");
+    }
+    if (dd !== null) parts.push(`at its worst it fell ${fmt(Math.abs(dd), 0)}% from a high`);
+    return parts.length ? `${parts.join("; ")}.` : (a?.overall_assessment || "");
+  }
+  if (agentName === "Fundamental Agent") {
+    const looks = { LOW: "looks healthy", MODERATE: "looks average", HIGH: "looks weak" }[label] || "was checked";
+    let text = `Its latest annual report (profits, cash, debt) ${looks}.`;
+    const concern = (a?.negative_signals || []).find((s) => !/fallback|LoRA/i.test(s));
+    const strength = (a?.positive_signals || []).find((s) => !/fallback|LoRA/i.test(s));
+    if (label === "LOW" && strength) text += ` Strength: ${whyLower(strength)}.`;
+    else if (concern) text += ` Main concern: ${whyLower(concern)}.`;
+    else if (strength) text += ` Strength: ${whyLower(strength)}.`;
+    if (number(a?.confidence, 1) < 0.5) text += " The model is not very sure about this one.";
+    return text;
+  }
+  if (agentName === "Sentiment Agent") {
+    const n = number(m.article_count, null);
+    if (n) {
+      const pos = number(m.finbert_positive, 0), neg = number(m.finbert_negative, 0), neu = number(m.finbert_neutral, 0);
+      const tone = pos > neg * 1.5 ? "Mostly good news" : neg > pos * 1.5 ? "Mostly bad news" : "Mixed news";
+      return `${tone}: of ${n} recent headlines, ${pos} were positive, ${neu} neutral and ${neg} negative.`;
+    }
+    return a?.overall_assessment || "";
+  }
+  if (agentName === "Macro-Economic Agent") {
+    const sector = a?.sector || row.sector || "its";
+    const swing = { LOW: "calmer", MODERATE: "normal", HIGH: "bigger" }[label] || "changing";
+    const ev = number(m.expected_vol_pct, null);
+    return `The economy outlook for ${sector} companies points to ${swing} market swings over the next 3 months${ev !== null ? ` (forecast ${fmt(ev, 1)}% a year)` : ""}. This is the same for every company in the sector.`;
+  }
+  return a?.overall_assessment || "";
+}
+
+function whyGoldReason(agentName, row) {
+  if (agentName === "Market + Volatility Agent") return `The price swings about ${fmt(number(row.ann_volatility_pct_num, 0), 0)}% a year.`;
+  if (agentName === "Fundamental Agent") return `Based on its price-to-earnings ratio, beta and biggest drop (${fmt(number(row.max_drawdown_pct_num, 0), 0)}%).`;
+  if (agentName === "Sentiment Agent") return "Based on the tone of recent news headlines.";
+  if (agentName === "Macro-Economic Agent") return "Based on interest rates and inflation; the same for every company.";
+  return "";
+}
+
+function whyShowDetail(show) {
+  ["whyScale", "whyFactors", "whyMath", "whyTrust"].forEach((id) => { $(id).hidden = !show; });
+  document.querySelectorAll("#whySection .why-subtitle, #whySection .why-hint, #whySection .why-glossary")
+    .forEach((el) => { el.hidden = !show; });
+}
+
+function renderWhyScore(row, final, outputs, fallback, activeType = "critic") {
+  const section = $("whySection");
+  if (!section) return;
+  const ticker = row?.ticker || "This company";
+  const agents = whyAgentList(outputs);
+  const byName = Object.fromEntries(agents.map((a) => [a.agent, a]));
+  const ruleWeights = final?.combination_rule?.weights;
+  if (!fallback && !ruleWeights) {
+    if (activeType === "chat") { section.hidden = true; return; }  // focused chat answers have no combined score
+    // Saved by an older version of the critic that did not store its weights: offer a fresh run.
+    const mode = activeType === "debate" ? "debate" : "critic";
+    $("whyLead").innerHTML = `<strong>${escapeHtml(ticker)} scores ${fmt(final?.final_risk_score, 2)} out of 10.</strong> `
+      + "This saved result comes from an older version of the system that did not record how the score was built. "
+      + `<button type="button" class="why-refresh" id="whyRefresh">Explain this score</button>`
+      + `<small class="why-refresh-note">Re-runs the four agents (about 30–60 seconds) and shows the step-by-step breakdown.</small>`;
+    $("whyRefresh").onclick = () => generateVerdict(row, mode);
+    whyShowDetail(false);
+    section.hidden = false;
+    return;
+  }
+  whyShowDetail(true);
+  const useGold = Boolean(fallback);
+
+  // Collect each part's score and weight; parts with no score (e.g. no news) are left out and the rest re-weighted.
+  const parts = [];
+  Object.keys(WHY_PARTS).forEach((name) => {
+    const a = byName[name];
+    const score = useGold ? number(row?.[WHY_PARTS[name].gold], null) : number(a?.risk_score, null);
+    const weight = number((useGold ? GOLD_WEIGHTS : ruleWeights)[name], 0);
+    parts.push({ name, a, score, weight, missing: score === null || weight <= 0 });
+  });
+  const live = parts.filter((p) => !p.missing);
+  if (!live.length) { section.hidden = true; return; }
+  const wsum = live.reduce((s, p) => s + p.weight, 0);
+  live.forEach((p) => {
+    p.share = p.weight / wsum;
+    p.push = p.share * (p.score - WHY_MIDPOINT);
+  });
+  const combined = WHY_MIDPOINT + live.reduce((s, p) => s + p.push, 0);
+  const score = number(final?.final_risk_score, number(row?.composite_risk_num, combined));
+  const label = final?.final_risk_label || row?.risk_label || "MODERATE";
+  const pctRank = useGold ? null : number(final?.risk_percentile, null);
+  const cuts = useGold ? [3.5, 6.0] : [3.7, 7.3];
+
+  // 1. One-line answer
+  const up = [...live].sort((x, y) => y.push - x.push)[0];
+  const down = [...live].sort((x, y) => x.push - y.push)[0];
+  const labelWord = { LOW: "low", MODERATE: "medium", HIGH: "high" }[label] || String(label).toLowerCase();
+  let lead = `<strong>${escapeHtml(ticker)} scores ${fmt(score, 2)} out of 10, which is ${labelWord} risk.</strong> `;
+  lead += pctRank !== null
+    ? `In plain words: it is riskier than about ${Math.round(pctRank * 100)}% of the companies we track. `
+    : "Scores run from 1 (safest) to 10 (riskiest). ";
+  if (up && up.push > 0.05) lead += `The biggest thing pushing it up is <strong>${WHY_PARTS[up.name].name.toLowerCase()}</strong>. `;
+  if (down && down.push < -0.05) lead += `The biggest thing keeping it lower is <strong>${WHY_PARTS[down.name].name.toLowerCase()}</strong>.`;
+  $("whyLead").innerHTML = lead;
+
+  // 2. Scale bar 1-10 with LOW / MODERATE / HIGH zones
+  const at = (v) => `${((Math.min(10, Math.max(1, v)) - 1) / 9) * 100}%`;
+  $("whyScale").innerHTML = `
+    <div class="why-scale-track">
+      <span class="zone low" style="width:${at(cuts[0])}">Low</span>
+      <span class="zone moderate" style="width:calc(${at(cuts[1])} - ${at(cuts[0])})">Medium</span>
+      <span class="zone high" style="flex:1">High</span>
+      <span class="why-marker" style="left:${at(score)}"><b>${fmt(score, 1)}</b></span>
+    </div>
+    <div class="why-scale-ends"><span>1 · safest</span><span>10 · riskiest</span></div>`;
+
+  // 3. What moved the score
+  const maxAbs = Math.max(0.3, ...live.map((p) => Math.abs(p.push)));
+  const rows = [...live].sort((x, y) => Math.abs(y.push) - Math.abs(x.push)).map((p) => {
+    const info = WHY_PARTS[p.name];
+    const dir = p.push > 0.05 ? "up" : p.push < -0.05 ? "down" : "flat";
+    const verb = dir === "up" ? "Raises risk" : dir === "down" ? "Lowers risk" : "About neutral";
+    const width = (Math.abs(p.push) / maxAbs) * 50;
+    const reason = useGold ? whyGoldReason(p.name, row) : whyReason(p.name, p.a, row);
+    return `
+      <div class="why-factor ${dir}">
+        <div class="why-factor-head">
+          <strong>${info.name}</strong>
+          <span class="why-verb">${verb} ${dir === "flat" ? "" : `${p.push > 0 ? "+" : "−"}${fmt(Math.abs(p.push), 2)}`}</span>
+        </div>
+        <div class="why-bar" aria-hidden="true"><span class="why-mid"></span><span class="why-fill" style="${dir === "down" ? `right:50%` : `left:50%`};width:${width}%"></span></div>
+        <p>${escapeHtml(reason)}</p>
+        <small>Looks at ${info.what}. Its own score: ${fmt(p.score, 1)}/10 · counts for ${Math.round(p.share * 100)}% of the result</small>
+      </div>`;
+  });
+  parts.filter((p) => p.missing).forEach((p) => {
+    rows.push(`
+      <div class="why-factor missing">
+        <div class="why-factor-head"><strong>${WHY_PARTS[p.name].name}</strong><span class="why-verb">Left out</span></div>
+        <p>${p.name === "Sentiment Agent" ? "No recent news was found for this company, so news was left out and the other parts count for more." : "This part had no usable result, so it was left out and the other parts count for more."}</p>
+      </div>`);
+  });
+  $("whyFactors").innerHTML = rows.join("");
+
+  // 4. The arithmetic, step by step
+  const pushes = [...live].sort((x, y) => Math.abs(y.push) - Math.abs(x.push))
+    .map((p) => `${p.push >= 0 ? "+" : "−"} ${fmt(Math.abs(p.push), 2)} <i>${WHY_PARTS[p.name].name.toLowerCase()}</i>`).join(" ");
+  let math = `<span>Middle of the scale <b>5.50</b></span><span class="op">${pushes}</span><span>= combined <b>${fmt(combined, 2)}</b></span>`;
+  if (pctRank !== null) {
+    math += `<span class="op">→</span><span>compared with all companies: riskier than <b>${Math.round(pctRank * 100)}%</b></span><span class="op">→</span><span>final score <b>${fmt(score, 2)}</b></span>`;
+  }
+  const weightNote = useGold
+    ? "This is the simple baseline score with fixed weights (30% finances, 30% price swings, 20% news, 20% economy). Run the full analysis to use the AI agents."
+    : "The weights come from history: parts that predicted risk better in the past count for more (Bates–Granger weighting).";
+  $("whyMath").innerHTML = `<div class="why-math-line">${math}</div><small>${weightNote}</small>`;
+
+  // 5. How sure are we?
+  const conf = number(final?.confidence, null);
+  let trust = conf === null ? "" : `<strong>How sure are we?</strong> Confidence ${fmt(conf, 2)} out of 1. `;
+  if (!useGold) {
+    const highs = live.filter((p) => p.a?.risk_label === "HIGH").map((p) => WHY_PARTS[p.name].name.toLowerCase());
+    const lows = live.filter((p) => p.a?.risk_label === "LOW").map((p) => WHY_PARTS[p.name].name.toLowerCase());
+    if (highs.length && lows.length) {
+      trust += `The parts disagree: ${lows.join(" and ")} ${lows.length > 1 ? "say" : "says"} low risk, but ${highs.join(" and ")} ${highs.length > 1 ? "say" : "says"} high risk. `;
+    }
+    if (final?.requires_human_review || (conf !== null && conf < 0.6)) trust += "Treat this as a starting point and have a person double-check it.";
+    else trust += "The parts mostly agree, so the result is fairly reliable.";
+  }
+  $("whyTrust").innerHTML = trust;
+  section.hidden = false;
+}
+
 // Trading-app chart: green when the price rose over the selected range, red when it fell.
 const UP_COLOR = "#0fa968";
 const DOWN_COLOR = "#e0493f";
@@ -1329,6 +1537,7 @@ async function runChatQuestion(row, question = "") {
     renderAdvisorAnswer(answer);
     renderDrivers(final);
     renderAgentCards(payload.agent_outputs || [], final, "chat");
+    renderWhyScore(currentRow, final, payload.agent_outputs || [], false, "chat");
     renderPolicyTrail(final);
     renderContradictions(focusedPayload);
     showFeedbackPanel();
@@ -1397,6 +1606,7 @@ async function selectTicker(ticker, question = "") {
   drawPriceChart(priceRows, ticker);
   const executionMode = (verdictPayload.active_verdict_type === "debate" ? verdictPayload.debate : verdictPayload.verdict)?.execution_mode || "baseline";
   renderAgentCards(outputs, final, verdictPayload.active_verdict_type, executionMode);
+  renderWhyScore(row, final, outputs, verdictPayload.fallback, verdictPayload.active_verdict_type);
   renderFeaturePriority(priorityPayload);
   renderPolicyTrail(final);
   renderContradictions(verdictPayload);
